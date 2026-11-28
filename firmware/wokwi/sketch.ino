@@ -34,8 +34,8 @@ const unsigned long AMOSTRA_MS = 1000;  // 1 s real = 1 min simulado
 
 const float SAL_MAX_GL     = 10.0;  // pot no máximo = 10 g/L
 const float ALVO_GL        = 1.0;   // patamar abaixo disto = bacalhau pronto
-const float LIMIAR_DCDT    = 0.02;  // g/L por minuto: abaixo disto a água "parou" de salgar
-const int   JANELA_MIN     = 5;     // dC/dt calculado sobre os últimos 5 min
+const float LIMIAR_REL_H   = 0.05;  // saturado: sobe < 5 % do sal atual por hora
+const int   JANELA_MIN     = 30;    // dC/dt por regressão linear nos últimos 30 min
 const int   ESTAVEL_N      = 3;     // nº de amostras seguidas abaixo do limiar para avisar
 const int   DEMOLHA_MIN    = 20;    // tempo mínimo de demolha por ciclo (min)
 const int   DEMOLHA_MAX    = 480;   // aviso de troca forçado ao fim de 8 h (min)
@@ -55,10 +55,10 @@ unsigned long ultimaAmostra = 0;
 int   minutosEstado = 0;        // minutos desde que entrou no estado atual
 int   minutosTotal  = 0;        // minutos desde o arranque
 int   ciclo         = 1;
-float hist[JANELA_MIN + 1];     // histórico de leituras de sal (hist[0] = mais recente)
+float hist[JANELA_MIN];          // histórico de leituras de sal (hist[0] = mais recente)
 int   nHist = 0;
 int   contEstavel = 0;
-float dcdt = 0;
+float dcdt = NAN;
 float maxCiclo = 0;             // sal máximo do ciclo atual
 bool  botaoPremido = false;
 
@@ -66,7 +66,8 @@ const int MAX_CICLOS = 20;
 float patamares[MAX_CICLOS];
 int   nPatamares = 0;
 int   inicioCiclo = 0;          // minutosTotal no início do ciclo atual
-float duracaoMediaCiclo = 0;
+float duracaoMediaCiclo = 0;    // min até saturar (só ciclos que saturaram)
+int   nDuracoes = 0;
 int   previsaoMin = -1;         // -1 = sem previsão ainda
 
 // ============ SENSORES ============
@@ -130,13 +131,26 @@ void mudarEstado(Estado novo) {
   Serial.printf(">> [%4d min] Estado: %s\n", minutosTotal, NOME_ESTADO[novo]);
 }
 
-// Atualiza o histórico e devolve dC/dt (g/L por min) sobre a janela.
+// Atualiza o histórico e devolve o declive dC/dt (g/L por min) por regressão
+// linear (mínimos quadrados) sobre os últimos JANELA_MIN pontos. NAN se ainda
+// não há pontos suficientes. Mais robusto ao ruído do que usar só 2 pontos.
 float atualizarDcdt(float c) {
-  for (int i = JANELA_MIN; i > 0; i--) hist[i] = hist[i - 1];
+  for (int i = JANELA_MIN - 1; i > 0; i--) hist[i] = hist[i - 1];
   hist[0] = c;
-  if (nHist < JANELA_MIN + 1) nHist++;
-  if (nHist < JANELA_MIN + 1) return 999;  // ainda sem dados suficientes
-  return (hist[0] - hist[JANELA_MIN]) / JANELA_MIN;
+  if (nHist < JANELA_MIN) nHist++;
+  if (nHist < JANELA_MIN) return NAN;
+  float sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (int i = 0; i < nHist; i++) {
+    float x = -i;                       // minutos (passado = negativo)
+    sx += x; sy += hist[i]; sxx += x * x; sxy += x * hist[i];
+  }
+  return (nHist * sxy - sx * sy) / (nHist * sxx - sx * sx);
+}
+
+// Saturado = a água sobe menos de LIMIAR_REL_H (5 %) do sal atual por hora.
+// Um limiar absoluto (0,02 g/L/min) disparava com a água a ~60 % do patamar.
+bool aguaSaturada(float d, float c) {
+  return !isnan(d) && d * 60.0 < LIMIAR_REL_H * c;
 }
 
 // Previsão geométrica: patamares P(n) ≈ P(n-1)·r
@@ -152,8 +166,6 @@ void atualizarPrevisao() {
 
 // A água foi trocada (detetado ou confirmado no botão): começa novo ciclo.
 void novoCiclo(const char* motivo) {
-  int dur = minutosTotal - inicioCiclo;
-  if (nPatamares > 0) duracaoMediaCiclo = (duracaoMediaCiclo * (nPatamares - 1) + dur) / nPatamares;
   Serial.printf("   Água trocada (%s). Começa o ciclo %d.\n", motivo, ciclo + 1);
   ciclo++;
   inicioCiclo = minutosTotal;
@@ -164,6 +176,9 @@ void novoCiclo(const char* motivo) {
 // Água saturada: regista o patamar, decide entre PRONTO e TROCAR.
 void fimDeCiclo(float patamar) {
   if (nPatamares < MAX_CICLOS) patamares[nPatamares++] = patamar;
+  // duração até saturar (sem o tempo à espera da troca)
+  duracaoMediaCiclo = (duracaoMediaCiclo * nDuracoes + minutosEstado) / (nDuracoes + 1);
+  nDuracoes++;
   Serial.printf("   Ciclo %d: patamar %.2f g/L\n", ciclo, patamar);
 
   if (patamar < ALVO_GL) {
@@ -199,8 +214,8 @@ void passo() {
   switch (estado) {
     case DEMOLHAR:
       // Troca antecipada (antes do aviso): também é aceite.
+      // (o máximo de um ciclo que não saturou não entra na previsão)
       if (botao || trocaDetetada(c)) {
-        if (maxCiclo > 0 && nPatamares < MAX_CICLOS) patamares[nPatamares++] = maxCiclo;
         novoCiclo(botao ? "botão" : "queda do sal, antes do aviso");
         break;
       }
@@ -208,7 +223,7 @@ void passo() {
       dcdt = atualizarDcdt(c);
       // No 1.º ciclo só começa a contar quando houver sal (bacalhau na água)
       if (ciclo == 1 && maxCiclo < SAL_MIN_TROCA) minutosEstado = 0;
-      if (minutosEstado >= DEMOLHA_MIN && fabs(dcdt) < LIMIAR_DCDT) contEstavel++;
+      if (minutosEstado >= DEMOLHA_MIN && aguaSaturada(dcdt, c)) contEstavel++;
       else contEstavel = 0;
 
       if (contEstavel >= ESTAVEL_N) {
@@ -255,7 +270,7 @@ void passo() {
   // Registo no monitor série (1 linha por minuto simulado)
   Serial.printf("[%4d min] %-8s ciclo %d | sal %.2f g/L | dC/dt %+.3f | T %.1f C%s\n",
                 minutosTotal, NOME_ESTADO[estado], ciclo, c,
-                (estado == DEMOLHAR && dcdt < 900) ? dcdt : 0.0, t,
+                (estado == DEMOLHAR && !isnan(dcdt)) ? dcdt : 0.0, t,
                 alarmeTemp ? "  !! ALARME TEMPERATURA" : "");
 
   minutosEstado++;
