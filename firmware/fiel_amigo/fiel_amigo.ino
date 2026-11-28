@@ -60,9 +60,9 @@ const float ALFA_TEMP  = 0.02;    // condutividade varia ~2 %/°C
 // Calibração: K20 = R/Rw (condutância relativa, corrigida para 20 °C) -> g/L.
 // Calibração de 28/11 ~19:50: sonda com estabilizador de 1,5 cm, R1 = 979 Ω, sem NTC,
 // temperatura da sala. K = vB/vA médio de cada taça; interpolação por troços.
-// O ponto de 10 g/L (1.03) é ESTIMADO: afinar com o comando "cal" na taça de 10.
+// Ponto de 10 g/L medido às 20:25 com o firmware real (K20 = 1.0549, estável).
 const int   N_CAL = 4;
-float CAL_K[N_CAL]  = { 0.0917, 0.382, 0.521, 1.03 };
+float CAL_K[N_CAL]  = { 0.0917, 0.382, 0.521, 1.0549 };
 float CAL_GL[N_CAL] = { 0.0,    2.2,   4.2,   10.0 };
 
 // NTC fora da montagem de teste (com o A3 a flutuar lia ~65 °C falsos).
