@@ -110,11 +110,12 @@ uint32_t logT[LOG_N];               // millis() de cada linha
 uint32_t logSeq = 0;                // n.º de linhas já fechadas
 char     logAtual[LOG_W];
 int      logLen = 0;
+bool     soNaPagina = false;        // true: escreve só na consola da página (não na série)
 
 class Consola : public Print {
  public:
   size_t write(uint8_t c) override {
-    Serial.write(c);
+    if (!soNaPagina) Serial.write(c);
     if (c == '\r') return 1;
     if (c == '\n') {
       logAtual[logLen] = 0;
@@ -398,9 +399,11 @@ void leituraAoVivo() {
   float c = fora ? 0 : kParaGL(k20);
   foraDeAgua = fora; kAtual = k20; salAtual = c; tempAtual = t;
   guardarVivo(c, fora);
+  soNaPagina = true;                 // leituras de 10 s: só na página, para não encher a série
   if (fora) con.println("  ~ sonda fora de água");
   else con.printf("  ~ K20 %.4f | sal %.2f g/L%s\n", k20, c,
                   isnan(t) ? "" : (String(" | T ") + String(t, 1) + " C").c_str());
+  soNaPagina = false;
 }
 
 void IRAM_ATTR isrBotao() { botaoISR = true; }
