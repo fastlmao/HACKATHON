@@ -63,10 +63,9 @@ Nome sugerido para o produto: "Fiel Amigo" (alcunha do bacalhau).
 
 ## 7. Material
 ### Já comprado [CONFIRMAR: deduzido das descidas de stock e de orçamento]
-NodeMCU ESP32 USB-C (5500); ADS1115 KY-053 (2000); fonte USB-C 5,1 V 3 A para Raspberry Pi 4 (4500); NTC 10K (200); breadboard (2000); condensador eletrolítico de 1000 µF 16 V (500); 20 jumpers (2000); 2 LED (200).
+NodeMCU ESP32 USB-C (5500); ADS1115 KY-053 (2000); fonte USB-C 5,1 V 3 A para Raspberry Pi 4 (4500); NTC 10K (200); breadboard (2000); condensador eletrolítico de 1000 µF 16 V (500); 20 jumpers (2000); 2 LED (200); 2× Mini Analog Servo 9G WHADDA, de 180° (positional) · 3000 cada · 9.
 
 ### A comprar na loja (preço · stock a 28/11, 11:35)
-- 2× Mini Analog Servo 9G WHADDA, de 180° (positional) · 3000 cada · 9
 - Buzzer ativo TMB12A05 · 700 · 19
 - Transístor PN2222 · 200 · 177
 - ~6 resistências (1× 1 kΩ, 2× 22 kΩ, 1× 10 kΩ e reservas) · 100 cada · 400
