@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "author": "Sal Q.B.",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "wokwi-esp32-devkit-v1", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-potentiometer", "id": "potSal", "top": -150, "left": -230, "attrs": { "label": "SAL" } },
+    { "type": "wokwi-potentiometer", "id": "potTemp", "top": -150, "left": -120, "attrs": { "label": "TEMP" } },
+    { "type": "wokwi-servo", "id": "servoEncher", "top": -170, "left": 230, "attrs": { "label": "ENCHER" } },
+    { "type": "wokwi-servo", "id": "servoEsvaziar", "top": -40, "left": 230, "attrs": { "label": "ESVAZIAR" } },
+    { "type": "wokwi-tm1637-7segment", "id": "ecra", "top": 200, "left": 200, "attrs": { "color": "red" } },
+    { "type": "wokwi-led", "id": "ledVerm", "top": 60, "left": -200, "attrs": { "color": "red" } },
+    { "type": "wokwi-resistor", "id": "r1", "top": 140, "left": -230, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-led", "id": "ledVerde", "top": 60, "left": -130, "attrs": { "color": "green" } },
+    { "type": "wokwi-resistor", "id": "r2", "top": 140, "left": -160, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-buzzer", "id": "buzzer", "top": 200, "left": -60, "attrs": { "volume": "0.2" } }
+  ],
+  "connections": [
+    [ "esp:TX0", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX0", "$serialMonitor:TX", "", [] ],
+
+    [ "potSal:VCC", "esp:3V3", "red", [] ],
+    [ "potSal:GND", "esp:GND.1", "black", [] ],
+    [ "potSal:SIG", "esp:D34", "green", [] ],
+
+    [ "potTemp:VCC", "esp:3V3", "red", [] ],
+    [ "potTemp:GND", "esp:GND.1", "black", [] ],
+    [ "potTemp:SIG", "esp:D35", "blue", [] ],
+
+    [ "servoEncher:PWM", "esp:D18", "orange", [] ],
+    [ "servoEncher:V+", "esp:VIN", "red", [] ],
+    [ "servoEncher:GND", "esp:GND.1", "black", [] ],
+
+    [ "servoEsvaziar:PWM", "esp:D19", "orange", [] ],
+    [ "servoEsvaziar:V+", "esp:VIN", "red", [] ],
+    [ "servoEsvaziar:GND", "esp:GND.1", "black", [] ],
+
+    [ "ecra:CLK", "esp:RX2", "purple", [] ],
+    [ "ecra:DIO", "esp:TX2", "gray", [] ],
+    [ "ecra:VCC", "esp:3V3", "red", [] ],
+    [ "ecra:GND", "esp:GND.1", "black", [] ],
+
+    [ "esp:D14", "ledVerm:A", "red", [] ],
+    [ "ledVerm:C", "r1:1", "black", [] ],
+    [ "r1:2", "esp:GND.2", "black", [] ],
+
+    [ "esp:D27", "ledVerde:A", "green", [] ],
+    [ "ledVerde:C", "r2:1", "black", [] ],
+    [ "r2:2", "esp:GND.2", "black", [] ],
+
+    [ "esp:D23", "buzzer:1", "magenta", [] ],
+    [ "buzzer:2", "esp:GND.1", "black", [] ]
+  ],
+  "dependencies": {}
+}
