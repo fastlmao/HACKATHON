@@ -30,9 +30,10 @@ Nome sugerido para o produto: "Fiel Amigo" (alcunha do bacalhau).
 - Calibração: 5 soluções pesadas na balança (0, 1, 2, 5 e 10 g/L), medidas à mesma temperatura, com ajuste de uma curva leitura → g/L.
 
 ## 5. Arquitetura
-- Mecânica por gravidade, em 3 níveis: reservatório de água limpa e fria em cima, recipiente do bacalhau no meio, despejo em baixo. Cada servo aperta ou solta um tubo de silicone, funcionando como válvula de estrangulamento: o servo de cima enche, o de baixo esvazia. A pressão de 10–20 cm de coluna de água é baixa, por isso basta pouca força para fechar um tubo macio; testar logo no início.
-- Sensor de sal caseiro: 2 parafusos de inox A4 (316) a ~10 mm, num suporte impresso, perto do fundo. Formam um divisor de tensão com uma resistência de 1 kΩ. Excitação alternada: a cada leitura inverte-se qual dos 2 GPIO está em 3,3 V e qual a 0 V, e faz-se a média; entre leituras, os GPIO ficam desligados. Isto evita a eletrólise e a polarização dos elétrodos.
-- Sensores de nível ("cheio" e "vazio"): pares de parafusos de inox, com o mesmo truque.
+- Mecânica por gravidade, em 3 níveis: reservatório de água limpa e fria em cima, recipiente do bacalhau no meio, despejo em baixo. Cada servo aperta ou solta um tubo de silicone, funcionando como válvula de estrangulamento: o servo de cima enche, o de baixo esvazia. A pressão de 10–20 cm de coluna de água é baixa, mas um servo 9G tem pouco binário: braço curto (ponto de aperto a ~8–10 mm do eixo) ou excêntrico, batente rígido na mesma peça do suporte, tubo de parede fina (6 mm DI de preferência) e PWM sempre ligado com a válvula fechada (sem sinal, o servo analógico cede). Afinar o ângulo de fecho para o servo chegar à posição e não ficar em esforço contínuo (aquece e consome ~0,5 A). Testar logo no início com um cupão: 10 min sem pingar; se pingar, plano B cedo.
+- Elétrodos com **elétrodo comum** (issue #1): os três sensores (sal, cheio, vazio) partilham a mesma água, por isso, se fossem excitados ao mesmo tempo, a corrente passava de um par para outro. Usa-se 1 parafuso comum no ponto mais baixo (sempre mergulhado quando há água) e 1 parafuso por sensor, cada um ligado ao seu GPIO através da sua resistência: GPIO do sensor → resistência → nó (entrada do ADS1115) → parafuso → água → parafuso comum → GPIO comum. Lê-se um sensor de cada vez: só esse GPIO e o comum ficam em OUTPUT; os outros ficam em `INPUT` (alta impedância). Ficam 4 parafusos e 4 GPIO.
+- Sensor de sal: parafuso de inox A4 (316) a ~10 mm do comum, no suporte impresso, perto do fundo, com 1 kΩ em série. Excitação alternada: lê-se vA (sensor a 3,3 V, comum a 0 V) e logo a seguir vB (polaridade invertida), com o mesmo tempo em cada polaridade; entre leituras, todos os GPIO em `INPUT`. Isto evita a eletrólise e a polarização. A razão vA/vB = Rw/R não depende do valor exato dos 3,3 V e é o número que entra na calibração (proteger a divisão quando vB ≈ 0, sensor seco).
+- Sensores de nível ("cheio" e "vazio"): mesmo esquema, mas com **22 kΩ** em série (serve 10–47 kΩ). A água da torneira tem pouco sal e resistência alta; com 1 kΩ, seco e molhado davam tensões parecidas. O limiar seco/molhado define-se a meio, depois de medir os dois estados com a água real.
 - Temperatura: NTC 10K selado (termoretrátil + cola quente ou silicone), num divisor com uma resistência de 10 kΩ.
 - Leitura analógica: pelo ADS1115, que tem 4 canais: A0 sal, A1 nível cheio, A2 nível vazio, A3 NTC. É alimentado a 3,3 V, e nenhuma entrada pode passar de 3,3 V.
 - Interface: página web servida pelo ESP32, aberta no telemóvel, com gráfico ao vivo, estado e previsão; notificações por Telegram. Ecrã local opcional: TM1637, que mostra por exemplo "9h", "2.4" (g/L), "PRON" ou "ERRO".
@@ -42,7 +43,17 @@ Nome sugerido para o produto: "Fiel Amigo" (alcunha do bacalhau).
 
 ## 6. Mapa de pinos proposto (ESP32 NodeMCU)
 - I2C (ADS1115, e o LCD se for o caso): SDA GPIO21, SCL GPIO22.
-- Excitação dos elétrodos: GPIO25 e GPIO26 (alternados; usar o mesmo esquema para os sensores de nível).
+- Elétrodos (um sensor de cada vez, excitação alternada com o comum):
+
+  | Função | GPIO | Resistência em série | Canal ADS1115 |
+  | --- | --- | --- | --- |
+  | Elétrodo comum | GPIO26 | — | — |
+  | Sal | GPIO25 | 1 kΩ | A0 |
+  | Nível cheio | GPIO4 | 22 kΩ | A1 |
+  | Nível vazio | GPIO13 | 22 kΩ | A2 |
+  | NTC | 3,3 V fixo | 10 kΩ | A3 |
+
+  GPIO4 e GPIO13 não são pinos de arranque (strapping) e estão livres; são ADC2, mas aqui só são usados como saídas digitais.
 - Servo de encher: GPIO18. Servo de esvaziar: GPIO19 (alimentação a 5 V da fonte, GND comum, condensador de 1000 µF junto aos servos).
 - TM1637: CLK GPIO16, DIO GPIO17.
 - Buzzer: GPIO23 através de um transístor PN2222.
@@ -58,7 +69,7 @@ NodeMCU ESP32 USB-C (5500); ADS1115 KY-053 (2000); fonte USB-C 5,1 V 3 A para Ra
 - 2× Mini Analog Servo 9G WHADDA, de 180° (positional) · 3000 cada · 9
 - Buzzer ativo TMB12A05 · 700 · 19
 - Transístor PN2222 · 200 · 177
-- ~6 resistências (3× 1 kΩ, 1× 10 kΩ e reservas) · 100 cada · 400
+- ~6 resistências (1× 1 kΩ, 2× 22 kΩ, 1× 10 kΩ e reservas) · 100 cada · 400
 - Placa perfurada · 1000 · 55
 - Ecrã: TM1637 (1500, só 1 em stock) ou LCD 16x2 I2C (2500, 1 em stock) + conversor de níveis KY-051 (700), porque o LCD é de 5 V
 - Total ≈ 10 000–11 700; margem ≈ 11 000–13 000
@@ -70,7 +81,7 @@ NodeMCU ESP32 USB-C (5500); ADS1115 KY-053 (2000); fonte USB-C 5,1 V 3 A para Ra
 Servos MG90S e SG90 da loja (são de 360°, rotação contínua: não seguram posição); bombas de 12V e eletroválvula de 12V (já não há fonte de 12 V na loja e a eletroválvula precisa de pressão); sensor de humidade do solo (os elétrodos corroem em água salgada); ESP32-CAM (o ADC disponível é o ADC2).
 
 ### Fora da loja
-~6 parafusos de inox A4 (M3/M4); ~1,5 m de tubo de silicone alimentar com 6–8 mm de diâmetro interior (macio); 3 recipientes alimentares; tabuleiro; bacalhau desfiado; sal e balança de cozinha; filamento PETG; braçadeiras e termoretrátil.
+4 parafusos de inox A4 (M3/M4) + reservas; ~1,5 m de tubo de silicone alimentar com 6–8 mm de diâmetro interior (macio); 3 recipientes alimentares; tabuleiro; bacalhau desfiado; sal e balança de cozinha; filamento PETG; braçadeiras e termoretrátil.
 
 ## 8. Peças impressas em 3D
 Válvula de estrangulamento ×2 (suporte do servo + braço que esmaga o tubo contra um batente: é o ponto crítico); suporte dos elétrodos (distância fixa); grelha de fundo (afasta o bacalhau da saída de água e dos elétrodos); prateleiras em escada para os 3 níveis; caixa da eletrónica. Folgas de +0,2–0,4 mm; imprimir primeiro um cupão de teste de cada encaixe.
