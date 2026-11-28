@@ -12,6 +12,9 @@
  *   cal      -> mede 20 vezes e imprime K20 médio (para a tabela de calibração)
  *   troquei  -> confirma troca de água
  *   reset    -> recomeça do ciclo 1
+ *   ip       -> mostra o endereço da página web
+ *   tg       -> manda uma mensagem de teste pelo Telegram
+ * (Sem Monitor Série: "echo ip > /dev/ttyUSB0" noutro terminal.)
  */
 
 #include <WiFi.h>
@@ -44,21 +47,26 @@ const int CANAL_SAL     = 0;   // ADS1115 A0
 const int CANAL_NTC     = 3;   // ADS1115 A3
 
 // ============ SENSOR ============
-const float R_SERIE    = 1000.0;  // ohm (medir com multímetro)
+const float R_SERIE    = 979.0;   // ohm, medido com o multímetro (28/11)
 const float VB_MIN     = 0.005;   // V: abaixo disto a sonda está fora de água
 const int   N_PARES    = 16;      // pares vA/vB por leitura
-const float VCC        = 3.3;
+const float VCC        = 3.28;    // V, medido no pino 3V3 (28/11)
 const float NTC_R_FIXA = 10000.0; // 3,3 V -> 10 kΩ -> A3 -> NTC -> GND
 const float NTC_R25    = 10000.0;
 const float NTC_BETA   = 3950.0;  // confirmar na ficha do NTC
 const float ALFA_TEMP  = 0.02;    // condutividade varia ~2 %/°C
 
 // Calibração: K20 = R/Rw (condutância relativa, corrigida para 20 °C) -> g/L.
-// Preencher com o comando "cal" nas soluções 0/1/2/5/10 g/L. Valores ABAIXO
-// SÃO PROVISÓRIOS (só para o firmware arrancar): substituir pelos medidos.
-const int   N_CAL = 5;
-float CAL_K[N_CAL]  = { 0.00, 0.10, 0.20, 0.50, 1.00 };
-float CAL_GL[N_CAL] = { 0.0,  1.0,  2.0,  5.0,  10.0 };
+// Calibração de 28/11 ~19:50: sonda com estabilizador de 1,5 cm, R1 = 979 Ω, sem NTC,
+// temperatura da sala. K = vB/vA médio de cada taça; interpolação por troços.
+// O ponto de 10 g/L (1.03) é ESTIMADO: afinar com o comando "cal" na taça de 10.
+const int   N_CAL = 4;
+float CAL_K[N_CAL]  = { 0.0917, 0.382, 0.521, 1.03 };
+float CAL_GL[N_CAL] = { 0.0,    2.2,   4.2,   10.0 };
+
+// NTC fora da montagem de teste (com o A3 a flutuar lia ~65 °C falsos).
+// Pôr true quando o NTC voltar a estar ligado (3V3 -> 10 kΩ -> A3 -> NTC -> GND).
+const bool  USAR_NTC = false;
 
 // ============ LÓGICA (README, secção 9) ============
 float       ALVO_GL       = 1.0;   // ajustável na página web
@@ -150,6 +158,7 @@ bool medirK(float &k) {
 }
 
 float lerTemperatura() {
+  if (!USAR_NTC) return NAN;                     // sem NTC: sem compensação nem alarme
   float v = lerCanal(CANAL_NTC);
   if (v < 0.05 || v > VCC - 0.05) return NAN;   // NTC desligado ou em curto
   float r = NTC_R_FIXA * v / (VCC - v);
@@ -511,11 +520,22 @@ void iniciarWeb() {
   web.begin();
 }
 
+void mostrarIP() {
+  if (WiFi.status() == WL_CONNECTED)
+    Serial.printf("Wi-Fi \"%s\" ligado. Página: http://%s ou http://fielamigo.local (sinal %d dBm)\n",
+                  WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  else if (WiFi.getMode() == WIFI_AP)
+    Serial.printf("Modo AP: liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
+                  WiFi.softAPIP().toString().c_str());
+  else
+    Serial.printf("Wi-Fi \"%s\" em baixo (a tentar religar).\n", WIFI_SSID);
+}
+
 void iniciarWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.print("Wi-Fi");
-  for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) { delay(500); Serial.print('.'); }
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) { delay(500); Serial.print('.'); }
   if (WiFi.status() == WL_CONNECTED) {
     configTzTime(FUSO_HORARIO, "pool.ntp.org");   // hora para o modo noite
     Serial.printf("\nLigado. Abre http://%s ou http://fielamigo.local\n", WiFi.localIP().toString().c_str());
@@ -525,7 +545,7 @@ void iniciarWiFi() {
     Serial.printf("\nSem Wi-Fi. Liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
                   WiFi.softAPIP().toString().c_str());
   }
-  MDNS.begin("fielamigo");
+  if (MDNS.begin("fielamigo")) MDNS.addService("http", "tcp", 80);
 }
 
 // ============ ARRANQUE ============
@@ -565,6 +585,11 @@ void loop() {
     if (cmd == "cal") calibrar();
     else if (cmd == "troquei") pedidoTroca = true;
     else if (cmd == "reset") reiniciar();
+    else if (cmd == "ip") mostrarIP();
+    else if (cmd == "tg") {
+      if (strlen(TG_TOKEN) == 0) Serial.println("Telegram desligado (TG_TOKEN vazio no config.h).");
+      else notificar("Teste: o Telegram está a funcionar.");
+    }
   }
 
   if (millis() - ultimaAmostra >= AMOSTRA_MS || ultimaAmostra == 0) {
