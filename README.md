@@ -3,7 +3,7 @@
 > **Âmbito atual (desde 28/11/2026, 13:38):** sem canalização nem troca automática. O Fiel Amigo mede o sal na água, estima quanto tempo falta e avisa no telemóvel quando é preciso trocar a água e quando o bacalhau está pronto. A troca é feita à mão e o aparelho deteta-a sozinho. Saíram os servos, as válvulas, os sensores de nível e os 3 níveis por gravidade.
 
 ## 0. O teu papel e como responder
-És o engenheiro de sistemas embebidos, mecânica e pitch da equipa. Responde sempre em português de Portugal, de forma concisa, direta e tecnicamente precisa. Quando mencionares um produto ou componente, acrescenta uma descrição breve do que é (ex.: "ADS1115, conversor analógico-digital de 16 bits por I2C"). Sê honesto sobre riscos e limitações; se algo não for exequível nas condições abaixo, diz e propõe alternativa. Não inventes medidas de componentes: pede as medidas reais tiradas com paquímetro. Para firmware usa o Arduino framework no ESP32. Para CAD gera sempre código OpenSCAD paramétrico, com todas as medidas como variáveis no topo e comentários.
+És o engenheiro de sistemas embebidos, mecânica e pitch da equipa. Responde sempre em português de Portugal, de forma concisa, direta e tecnicamente precisa. Quando mencionares um produto ou componente, acrescenta uma descrição breve do que é (ex.: "ADS1115, conversor analógico-digital de 16 bits por I2C"). Sê honesto sobre riscos e limitações; se algo não for exequível nas condições abaixo, diz e propõe alternativa. Não inventes medidas de componentes: pede as medidas reais (não há paquímetro: régua, e as peças levam folgas largas). Para firmware usa o Arduino framework no ESP32. Para CAD gera sempre código OpenSCAD paramétrico, com todas as medidas como variáveis no topo e comentários.
 
 ## 1. A competição
 - NEECathon'26: hackathon de hardware do NEEC (núcleo de estudantes de Eletrotécnica e Computadores) no Instituto Superior Técnico, Lisboa. O projeto tem de ser uma implementação física real, não software.
@@ -30,7 +30,7 @@ Nome do produto: "Fiel Amigo" (alcunha do bacalhau).
 - **Quando está pronto:** quando o patamar C∞ de um ciclo fica abaixo de um alvo, ajustável ao gosto ("pouco sal" / "normal").
 - **Previsão:** os patamares descem mais ou menos em progressão geométrica; ajustando-a aos ciclos já feitos (a partir do 2.º), o sistema estima "pronto em ~X h".
 - Compensação de temperatura: a condutividade varia ~2 %/°C; corrigir as leituras para 20 °C.
-- Calibração: 5 soluções pesadas na balança (0, 1, 2, 5 e 10 g/L), medidas à mesma temperatura, com ajuste de uma curva leitura → g/L, com os elétrodos já no suporte final.
+- Calibração: 5 soluções pesadas na balança (0, 1, 2, 5 e 10 g/L), já frias (1 h no frigorífico, perto da temperatura de uso), com ajuste de uma curva leitura → g/L, com os elétrodos já no suporte final. A compensação de 2 %/°C aplica-se à condutância antes da curva, por isso só tem de corrigir pequenas diferenças de temperatura.
 
 ## 5. Arquitetura
 - **Sonda (dentro da água):** peça impressa em PETG com um gancho que prende na borda do recipiente e desce até perto do fundo. Segura 2 parafusos de inox A4 (316) a ~10 mm (sensor de sal) e o NTC. Uma grelha de fundo afasta o bacalhau dos elétrodos. Para trocar a água, tira-se a sonda, despeja-se e volta a pôr-se.
@@ -73,7 +73,7 @@ Bomba peristáltica e L298N (eram o plano B da troca automática); LCD 16x2 + KY
 **Cabo USB-C de dados (urgente: sem ele não se programa o ESP32)**; 2 parafusos de inox A4 (M3/M4) + 1 de reserva; 1 recipiente alimentar; ~1,5 m de cabo fino de 4 fios; bacalhau desfiado; sal e balança de cozinha; filamento PETG; termoretrátil e cola quente.
 
 ## 8. Peças impressas em 3D
-Todas em OpenSCAD paramétrico, com as medidas reais tiradas com paquímetro:
+Todas em OpenSCAD paramétrico, com as medidas reais tiradas com régua (não há paquímetro) e folgas largas:
 - **Sonda** (PETG): gancho na borda + braço até ao fundo, com os 2 parafusos a ~10 mm e o NTC.
 - **Grelha de fundo** (PETG): afasta o bacalhau dos elétrodos.
 - **Caixa da eletrónica** (PLA ou PETG): ESP32, ADS1115, placa perfurada; janela para o TM1637, LED e botão; presa à porta. É a peça que o júri vê primeiro: acabamento cuidado.
@@ -84,12 +84,13 @@ Folgas de +0,2–0,4 mm; imprimir primeiro um cupão de teste de cada encaixe.
 Estados: **DEMOLHAR → TROCAR → (troca à mão) → DEMOLHAR … → PRONTO**. Valores atuais do firmware (afinar com o bacalhau real):
 1. Ler a condutividade (média de leituras alternadas) e a temperatura; corrigir para 20 °C.
 2. Guardar o ponto e atualizar o gráfico.
-3. Calcular dC/dt numa janela de 5 min.
-4. Depois de pelo menos 20 min no ciclo, se dC/dt < 0,02 g/L/min em 3 leituras seguidas, ou se passaram 8 h: estado TROCAR (Telegram, "troC", LED vermelho, buzzer; lembrete de 10 em 10 min).
-5. Se o sal cair abaixo de 40 % do máximo do ciclo (e esse máximo era ≥ 0,3 g/L), ou se carregarem no botão TROQUEI: troca detetada, guardar C∞ desse ciclo e começar um ciclo novo.
+3. Calcular dC/dt por regressão linear nos últimos 30 min.
+4. Depois de pelo menos 30 min no ciclo, se a água subir menos de 5 % do sal atual por hora em 3 leituras seguidas, ou se passaram 8 h: estado TROCAR (Telegram, "troC", LED vermelho, buzzer; lembrete de 10 em 10 min). O limiar é relativo porque, numa curva exponencial, dC/dt = (C∞ − C)/τ: um limiar fixo de 0,02 g/L/min disparava com a água a ~60 % do patamar (e a ~10 % em postas grossas).
+   - Modo noite (23h–8h, hora por NTP): sem buzzer nem lembretes, só Telegram nas mudanças de estado e LED a piscar; às 8h lembra uma troca por fazer. Às 22h30, se a próxima troca cair de madrugada, sugere trocar já.
+5. Se o sal cair abaixo de 40 % do máximo do ciclo (e esse máximo era ≥ 0,3 g/L), ou se carregarem no botão TROQUEI: troca detetada e começa um ciclo novo. Uma troca feita antes do aviso não conta para a previsão (o ciclo não saturou).
 6. Se C∞ < alvo (1,0 g/L por defeito): PRONTO (Telegram, "Pron", LED verde).
-7. A partir do 2.º ciclo, reestimar "pronto em ~X h" (razão geométrica dos patamares × duração média de um ciclo).
-8. Vigiar a temperatura (> 7 °C → alarme).
+7. A partir do 2.º ciclo, reestimar "pronto em ~X h" (razão geométrica dos patamares × duração média até saturar, sem o tempo à espera da troca).
+8. Vigiar a temperatura (> 7 °C → alarme). Sonda fora de água: a lógica pára (ecrã "----") e avisa ao fim de 30 min.
 
 O firmware está em [`firmware/`](firmware/): simulação Wokwi e sketch de teste do sensor real.
 

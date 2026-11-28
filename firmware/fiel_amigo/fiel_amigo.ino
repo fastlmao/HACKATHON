@@ -23,6 +23,7 @@
 #include <Adafruit_ADS1X15.h>
 #include <TM1637Display.h>
 #include <math.h>
+#include <time.h>
 
 #if __has_include("config.h")
 #include "config.h"
@@ -61,8 +62,8 @@ float CAL_GL[N_CAL] = { 0.0,  1.0,  2.0,  5.0,  10.0 };
 
 // ============ LÓGICA (README, secção 9) ============
 float       ALVO_GL       = 1.0;   // ajustável na página web
-const float LIMIAR_DCDT   = 0.02;  // g/L por min
-const int   JANELA_MIN    = 5;
+const float LIMIAR_REL_H  = 0.05;  // saturado: sobe < 5 % do sal atual por hora
+const int   JANELA_MIN    = 30;    // declive por regressão linear em 30 min
 const int   ESTAVEL_N     = 3;
 const int   DEMOLHA_MIN   = 20;    // min
 const int   DEMOLHA_MAX   = 480;   // 8 h
@@ -70,6 +71,16 @@ const float FRACAO_TROCA  = 0.4;
 const float SAL_MIN_TROCA = 0.3;
 const int   LEMBRETE_MIN  = 10;
 const float TEMP_ALARME_C = 7.0;
+const int   SECO_AVISO_MIN = 30;   // aviso se a sonda ficar fora de água este tempo
+
+// Modo noite (hora por NTP; só com Wi-Fi do router/hotspot e fora do MODO_DEMO):
+// entre NOITE_INI_H e NOITE_FIM_H não apita nem manda lembretes; só Telegram
+// nas mudanças de estado e LED a piscar. Às 22h30 avisa se a próxima troca
+// cair de madrugada.
+const bool  MODO_NOITE    = true;
+const int   NOITE_INI_H   = 23;
+const int   NOITE_FIM_H   = 8;
+const char* FUSO_HORARIO  = "WET0WEST,M3.5.0/1,M10.5.0";   // Portugal continental
 const unsigned long AMOSTRA_MS = MODO_DEMO ? 1000UL : 60000UL;
 
 // ============ ESTADO ============
@@ -83,19 +94,22 @@ WebServer web(80);
 
 unsigned long ultimaAmostra = 0;
 int   minutosEstado = 0, minutosTotal = 0, ciclo = 1;
-float hist[JANELA_MIN + 1];
+float hist[JANELA_MIN];
 int   nHist = 0, contEstavel = 0;
-float dcdt = 0, maxCiclo = 0;
+float dcdt = NAN, maxCiclo = 0;
 volatile bool botaoISR = false;
 bool  pedidoTroca = false;          // botão, web ou série
 bool  foraDeAgua = false;
+int   minutosSeco = 0;
 float salAtual = 0, tempAtual = NAN, kAtual = 0;
 bool  alarmeTempAtivo = false;
+bool  noiteAntes = false, avisoNoiteFeito = false;
 
 const int MAX_CICLOS = 20;
 float patamares[MAX_CICLOS];
 int   nPatamares = 0, inicioCiclo = 0, previsaoMin = -1;
-float duracaoMediaCiclo = 0;
+float duracaoMediaCiclo = 0;      // min até saturar (só ciclos que saturaram)
+int   nDuracoes = 0;
 
 // Histórico para o gráfico: 1 ponto por amostra, até 24 h
 const int HIST_N = 1440;
@@ -182,7 +196,19 @@ void notificar(const String& msg) {
   }
 }
 
+// ============ HORA (NTP) E MODO NOITE ============
+bool horaLocal(struct tm &tm) {
+  return getLocalTime(&tm, 10) && tm.tm_year > 120;   // > 2020 = hora já acertada
+}
+
+bool eNoite() {
+  struct tm tm;
+  if (!MODO_NOITE || MODO_DEMO || !horaLocal(tm)) return false;
+  return tm.tm_hour >= NOITE_INI_H || tm.tm_hour < NOITE_FIM_H;
+}
+
 void bip(int ms = 150) {
+  if (eNoite()) return;                      // de noite não acorda a casa
   digitalWrite(PIN_BUZZER, HIGH); delay(ms); digitalWrite(PIN_BUZZER, LOW);
 }
 
@@ -224,12 +250,26 @@ void mudarEstado(Estado novo) {
   Serial.printf(">> [%4d min] Estado: %s\n", minutosTotal, NOME_ESTADO[novo]);
 }
 
+// Atualiza o histórico e devolve o declive dC/dt (g/L por min) por regressão
+// linear (mínimos quadrados) sobre os últimos JANELA_MIN pontos. NAN se ainda
+// não há pontos suficientes. Mais robusto ao ruído do que usar só 2 pontos.
 float atualizarDcdt(float c) {
-  for (int i = JANELA_MIN; i > 0; i--) hist[i] = hist[i - 1];
+  for (int i = JANELA_MIN - 1; i > 0; i--) hist[i] = hist[i - 1];
   hist[0] = c;
-  if (nHist < JANELA_MIN + 1) nHist++;
-  if (nHist < JANELA_MIN + 1) return 999;
-  return (hist[0] - hist[JANELA_MIN]) / JANELA_MIN;
+  if (nHist < JANELA_MIN) nHist++;
+  if (nHist < JANELA_MIN) return NAN;
+  float sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (int i = 0; i < nHist; i++) {
+    float x = -i;                       // minutos (passado = negativo)
+    sx += x; sy += hist[i]; sxx += x * x; sxy += x * hist[i];
+  }
+  return (nHist * sxy - sx * sy) / (nHist * sxx - sx * sx);
+}
+
+// Saturado = a água sobe menos de LIMIAR_REL_H (5 %) do sal atual por hora.
+// Um limiar absoluto (0,02 g/L/min) disparava com a água a ~60 % do patamar.
+bool aguaSaturada(float d, float c) {
+  return !isnan(d) && d * 60.0 < LIMIAR_REL_H * c;
 }
 
 void atualizarPrevisao() {
@@ -243,8 +283,6 @@ void atualizarPrevisao() {
 }
 
 void novoCiclo(const char* motivo) {
-  int dur = minutosTotal - inicioCiclo;
-  if (nPatamares > 0) duracaoMediaCiclo = (duracaoMediaCiclo * (nPatamares - 1) + dur) / nPatamares;
   ciclo++;
   inicioCiclo = minutosTotal;
   nHist = 0; contEstavel = 0; maxCiclo = 0;
@@ -252,8 +290,16 @@ void novoCiclo(const char* motivo) {
   mudarEstado(DEMOLHAR);
 }
 
+// Guarda a duração até saturar (sem o tempo à espera da troca). As 8 h forçadas
+// também contam: são um limite superior.
+void registarDuracao() {
+  duracaoMediaCiclo = (duracaoMediaCiclo * nDuracoes + minutosEstado) / (nDuracoes + 1);
+  nDuracoes++;
+}
+
 void fimDeCiclo(float patamar) {
   if (nPatamares < MAX_CICLOS) patamares[nPatamares++] = patamar;
+  registarDuracao();
   Serial.printf("   Ciclo %d: patamar %.2f g/L\n", ciclo, patamar);
   if (patamar < ALVO_GL) {
     notificar(String("Bacalhau PRONTO! Sal na água: ") + String(patamar, 2) + " g/L.");
@@ -273,7 +319,7 @@ bool trocaDetetada(float c) {
 }
 
 void reiniciar() {
-  ciclo = 1; nPatamares = 0; previsaoMin = -1; duracaoMediaCiclo = 0;
+  ciclo = 1; nPatamares = 0; previsaoMin = -1; duracaoMediaCiclo = 0; nDuracoes = 0;
   minutosTotal = 0; inicioCiclo = 0; nHist = 0; contEstavel = 0; maxCiclo = 0;
   histIni = 0; histCont = 0;
   mudarEstado(DEMOLHAR);
@@ -288,6 +334,33 @@ void guardarHistorico(float c, float t) {
 
 void IRAM_ATTR isrBotao() { botaoISR = true; }
 
+// Avisos ligados à hora: às 22h30, se a próxima troca cair de madrugada,
+// sugere trocar já; às 8h, se ficou uma troca por fazer durante a noite, lembra.
+void avisosDeHorario() {
+  struct tm tm;
+  if (!MODO_NOITE || MODO_DEMO || !horaLocal(tm)) return;
+  bool noite = eNoite();
+  if (noiteAntes && !noite && estado == TROCAR)
+    notificar("Bom dia! Ficou uma troca de água por fazer durante a noite.");
+  noiteAntes = noite;
+
+  if (tm.tm_hour != 22) { avisoNoiteFeito = false; return; }
+  if (avisoNoiteFeito || tm.tm_min < 30 || estado != DEMOLHAR || nDuracoes == 0) return;
+  avisoNoiteFeito = true;
+  int falta = (int)duracaoMediaCiclo - minutosEstado;      // min até a água saturar
+  time_t agora = time(nullptr);
+  time_t tTroca = agora + (time_t)max(falta, 0) * 60;
+  struct tm tt; localtime_r(&tTroca, &tt);
+  bool deMadrugada = tt.tm_hour >= NOITE_INI_H || tt.tm_hour < NOITE_FIM_H;
+  if (falta <= 30 || !deMadrugada) return;                 // perto ou já de dia: nada
+  time_t tSeg = agora + (time_t)duracaoMediaCiclo * 60;
+  struct tm ts; localtime_r(&tSeg, &ts);
+  char m[160];
+  snprintf(m, sizeof m, "A próxima troca seria por volta das %dh%02d. Troca a água agora e só "
+           "precisas de voltar a trocar por volta das %dh%02d.", tt.tm_hour, tt.tm_min, ts.tm_hour, ts.tm_min);
+  notificar(m);
+}
+
 void passo() {
   float t = lerTemperatura();
   float k;
@@ -300,25 +373,34 @@ void passo() {
   pedidoTroca = false; botaoISR = false;
 
   // Alarme de temperatura (com aviso só na transição e de 10 em 10 min)
+  bool noite = eNoite();
+  avisosDeHorario();
+
   bool alarmeTemp = !isnan(t) && t > TEMP_ALARME_C;
   if (alarmeTemp && (!alarmeTempAtivo || minutosTotal % LEMBRETE_MIN == 0))
     notificar(String("Água a ") + String(t, 1) + " °C (acima de 7 °C)! Verifique o frigorífico.");
   alarmeTempAtivo = alarmeTemp;
 
+  minutosSeco = foraDeAgua ? minutosSeco + 1 : 0;
+  if (minutosSeco == SECO_AVISO_MIN && estado != PRONTO)
+    notificar("A sonda está fora de água há 30 min.");
+
   if (foraDeAgua && !pedido) {
-    // Sonda fora de água (provavelmente a trocar): não mexe na lógica.
+    // Sonda fora de água (a trocar ou só a espreitar): não mexe no histórico nem
+    // no estado. Ao voltar à água, a troca é detetada pela queda do sal.
     if (estado != PRONTO) ecra.setSegments(TXT_FORA);
   } else switch (estado) {
     case DEMOLHAR:
       if (pedido || trocaDetetada(c)) {
-        if (maxCiclo > 0 && nPatamares < MAX_CICLOS) patamares[nPatamares++] = maxCiclo;
+        // Troca antes do aviso: o ciclo não saturou, por isso o máximo não é um
+        // patamar e não entra na previsão nem na duração média.
         novoCiclo(pedido ? "confirmada" : "antes do aviso");
         break;
       }
       if (c > maxCiclo) maxCiclo = c;
       dcdt = atualizarDcdt(c);
       if (ciclo == 1 && maxCiclo < SAL_MIN_TROCA) minutosEstado = 0;  // à espera do bacalhau
-      if (minutosEstado >= DEMOLHA_MIN && fabs(dcdt) < LIMIAR_DCDT) contEstavel++;
+      if (minutosEstado >= DEMOLHA_MIN && aguaSaturada(dcdt, c)) contEstavel++;
       else contEstavel = 0;
       if (contEstavel >= ESTAVEL_N)          { Serial.println("   Água saturada"); fimDeCiclo(c); }
       else if (minutosEstado >= DEMOLHA_MAX) { Serial.println("   8 h passadas");  fimDeCiclo(c); }
@@ -331,7 +413,7 @@ void passo() {
 
     case TROCAR:
       if (pedido || trocaDetetada(c)) { novoCiclo(pedido ? "confirmada" : "automática"); break; }
-      if (minutosEstado > 0 && minutosEstado % LEMBRETE_MIN == 0)
+      if (!noite && minutosEstado > 0 && minutosEstado % LEMBRETE_MIN == 0)
         notificar("Lembrete: a água ainda não foi trocada.");
       if (minutosEstado % 2 == 0) { ecra.setSegments(TXT_TROC); bip(); }
       else mostrarGL(c);
@@ -349,7 +431,7 @@ void passo() {
   guardarHistorico(c, t);
   Serial.printf("[%4d min] %-8s ciclo %d | K20 %.4f | sal %.2f g/L | dC/dt %+.3f | T %.1f C%s\n",
                 minutosTotal, NOME_ESTADO[estado], ciclo, kAtual, c,
-                (estado == DEMOLHAR && dcdt < 900) ? dcdt : 0.0, isnan(t) ? -99.0 : t,
+                (estado == DEMOLHAR && !isnan(dcdt)) ? dcdt : 0.0, isnan(t) ? -99.0 : t,
                 foraDeAgua ? "  (sonda fora de água)" : "");
   minutosEstado++;
   minutosTotal++;
@@ -435,6 +517,7 @@ void iniciarWiFi() {
   Serial.print("Wi-Fi");
   for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) { delay(500); Serial.print('.'); }
   if (WiFi.status() == WL_CONNECTED) {
+    configTzTime(FUSO_HORARIO, "pool.ntp.org");   // hora para o modo noite
     Serial.printf("\nLigado. Abre http://%s ou http://fielamigo.local\n", WiFi.localIP().toString().c_str());
   } else {
     WiFi.mode(WIFI_AP);
