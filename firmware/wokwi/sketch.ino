@@ -1,28 +1,28 @@
 /*
- * Fiel Amigo — demolhador automático de bacalhau (equipa Sal Q.B.)
- * Firmware de SIMULAÇÃO para o Wokwi (Fase 0).
+ * Fiel Amigo — monitor de demolha de bacalhau (equipa Sal Q.B.)
+ * Firmware de SIMULAÇÃO para o Wokwi. Versão SEM troca automática:
+ * mede o sal e a temperatura, estima o tempo que falta e AVISA quando é
+ * preciso trocar a água e quando o bacalhau está pronto. A troca é manual.
  *
  * O que está simulado:
  *   - Pot "SAL"  (GPIO34) faz de sensor de sal.   No real: ADS1115 canal A0.
  *   - Pot "TEMP" (GPIO35) faz de NTC (0–15 °C).    No real: ADS1115 canal A3.
- *   - Sensores de nível "cheio"/"vazio": simulados por tempo. No real: ADS1115 A1/A2.
+ *   - Notificações (Telegram/web) aparecem no monitor série como [AVISO].
  *
  * Tempo acelerado: cada amostra (1 s real) conta como 1 minuto de demolha.
- *   8 h de troca forçada = 8 min reais.
  *
- * Ciclo: ENCHER -> DEMOLHAR -> (água saturada) -> ESVAZIAR -> ENCHER ...
- *        quando o patamar de sal de um ciclo fica abaixo do ALVO -> PRONTO.
+ * Ciclo: DEMOLHAR -> (água saturada ou 8 h) -> TROCAR (avisa e espera)
+ *        -> troca detetada (queda brusca do sal ou botão TROQUEI) -> DEMOLHAR ...
+ *        quando o patamar de um ciclo fica abaixo do ALVO -> PRONTO.
  */
 
-#include <ESP32Servo.h>
 #include <TM1637Display.h>
 #include <math.h>
 
-// ============ PINOS (briefing, secção 6) ============
+// ============ PINOS ============
 const int PIN_SAL        = 34;  // ADC1 (simulação)
 const int PIN_TEMP       = 35;  // ADC1 (simulação)
-const int PIN_SERVO_ENCH = 18;  // servo da válvula de cima (encher)
-const int PIN_SERVO_ESVZ = 19;  // servo da válvula de baixo (esvaziar)
+const int PIN_BOTAO      = 4;   // botão "TROQUEI" (opcional), para GND
 const int PIN_TM_CLK     = 16;
 const int PIN_TM_DIO     = 17;
 const int PIN_BUZZER     = 23;  // no real: via transístor PN2222
@@ -36,84 +36,73 @@ const float SAL_MAX_GL     = 10.0;  // pot no máximo = 10 g/L
 const float ALVO_GL        = 1.0;   // patamar abaixo disto = bacalhau pronto
 const float LIMIAR_DCDT    = 0.02;  // g/L por minuto: abaixo disto a água "parou" de salgar
 const int   JANELA_MIN     = 5;     // dC/dt calculado sobre os últimos 5 min
-const int   ESTAVEL_N      = 3;     // nº de amostras seguidas abaixo do limiar para trocar
+const int   ESTAVEL_N      = 3;     // nº de amostras seguidas abaixo do limiar para avisar
 const int   DEMOLHA_MIN    = 20;    // tempo mínimo de demolha por ciclo (min)
-const int   DEMOLHA_MAX    = 480;   // troca forçada ao fim de 8 h (min)
+const int   DEMOLHA_MAX    = 480;   // aviso de troca forçado ao fim de 8 h (min)
+const float FRACAO_TROCA   = 0.4;   // sal cai abaixo de 40 % do máximo do ciclo = água trocada
+const float SAL_MIN_TROCA  = 0.3;   // ... e o máximo do ciclo tinha pelo menos isto (g/L)
+const int   LEMBRETE_MIN   = 10;    // repete o aviso de troca de 10 em 10 min
 const float TEMP_ALARME_C  = 7.0;   // acima disto: alarme (DECO: 0–7 °C)
 
-// Níveis simulados (no real lê-se o sensor; o TIMEOUT fica igual)
-const int TEMPO_ENCHER_MIN   = 3;
-const int TEMPO_ESVAZIAR_MIN = 3;
-const int TIMEOUT_VALVULA    = 10;  // se não encher/esvaziar em 10 min -> ERRO
-
-// Ângulos das válvulas: CONFIRMAR com o cupão impresso
-const int ANG_ABERTO  = 0;
-const int ANG_FECHADO = 90;
-
 // ============ ESTADO ============
-enum Estado { ENCHER, DEMOLHAR, ESVAZIAR, PRONTO, ERRO };
-const char* NOME_ESTADO[] = { "ENCHER", "DEMOLHAR", "ESVAZIAR", "PRONTO", "ERRO" };
-Estado estado = ENCHER;
+enum Estado { DEMOLHAR, TROCAR, PRONTO };
+const char* NOME_ESTADO[] = { "DEMOLHAR", "TROCAR", "PRONTO" };
+Estado estado = DEMOLHAR;
 
-Servo servoEncher, servoEsvaziar;
 TM1637Display ecra(PIN_TM_CLK, PIN_TM_DIO);
 
 unsigned long ultimaAmostra = 0;
 int   minutosEstado = 0;        // minutos desde que entrou no estado atual
 int   minutosTotal  = 0;        // minutos desde o arranque
 int   ciclo         = 1;
-float hist[JANELA_MIN + 1];     // histórico circular de leituras de sal
+float hist[JANELA_MIN + 1];     // histórico de leituras de sal (hist[0] = mais recente)
 int   nHist = 0;
 int   contEstavel = 0;
 float dcdt = 0;
+float maxCiclo = 0;             // sal máximo do ciclo atual
+bool  botaoPremido = false;
 
 const int MAX_CICLOS = 20;
 float patamares[MAX_CICLOS];
+int   nPatamares = 0;
 int   inicioCiclo = 0;          // minutosTotal no início do ciclo atual
 float duracaoMediaCiclo = 0;
 int   previsaoMin = -1;         // -1 = sem previsão ainda
 
 // ============ SENSORES ============
-// Sal em g/L. Na versão real: ler ADS1115 A0 com excitação alternada e aplicar
-// a curva de calibração (0/1/2/5/10 g/L).
+// Sal em g/L. Real: ADS1115 A0, excitação alternada, curva de calibração.
 float lerSal() {
   long soma = 0;
-  for (int i = 0; i < 16; i++) soma += analogRead(PIN_SAL);  // média de 16
+  for (int i = 0; i < 16; i++) soma += analogRead(PIN_SAL);
   return (soma / 16.0) / 4095.0 * SAL_MAX_GL;
 }
 
-// Temperatura em °C. Na versão real: NTC 10K no ADS1115 A3 (equação Beta).
+// Temperatura em °C. Real: NTC 10K no ADS1115 A3 (equação Beta).
 float lerTemperatura() {
   return analogRead(PIN_TEMP) / 4095.0 * 15.0;
 }
 
-// Compensação para 20 °C (~2 %/°C). Desligada na simulação porque o pot
-// já representa g/L "verdadeiros". Ligar no hardware real.
+// Compensação para 20 °C (~2 %/°C). Desligada na simulação. Ligar no real.
 const bool COMPENSAR_TEMP = false;
 float compensar(float c, float t) {
   return COMPENSAR_TEMP ? c / (1.0 + 0.02 * (t - 20.0)) : c;
 }
 
-bool nivelCheio() { return minutosEstado >= TEMPO_ENCHER_MIN; }   // real: ADS1115 A1
-bool nivelVazio() { return minutosEstado >= TEMPO_ESVAZIAR_MIN; } // real: ADS1115 A2
-
-// ============ ATUADORES ============
-void valvulas(bool encher, bool esvaziar) {
-  servoEncher.write(encher ? ANG_ABERTO : ANG_FECHADO);
-  servoEsvaziar.write(esvaziar ? ANG_ABERTO : ANG_FECHADO);
+// ============ AVISOS ============
+// Aqui entra o Telegram e a página web. Por agora: monitor série + buzzer.
+void notificar(const char* msg) {
+  Serial.printf("   [AVISO -> telemóvel] %s\n", msg);
 }
 
-void buzzer(bool ligado) {
+void bip() {
   // Wokwi tem buzzer passivo -> tone(). O real (TMB12A05) é ativo -> digitalWrite.
-  if (ligado) tone(PIN_BUZZER, 2000, 150); else noTone(PIN_BUZZER);
+  tone(PIN_BUZZER, 2000, 150);
 }
 
 // ============ ECRÃ TM1637 ============
 // Segmentos: A=0x01 B=0x02 C=0x04 D=0x08 E=0x10 F=0x20 G=0x40, ponto=0x80
-const uint8_t TXT_ENCH[] = { 0x79, 0x54, 0x39, 0x76 };  // "EnCH"
-const uint8_t TXT_ESVA[] = { 0x79, 0x6D, 0x3E, 0x77 };  // "ESUA"
+const uint8_t TXT_TROC[] = { 0x78, 0x50, 0x5C, 0x39 };  // "troC"
 const uint8_t TXT_PRON[] = { 0x73, 0x50, 0x5C, 0x54 };  // "Pron"
-const uint8_t TXT_ERRO[] = { 0x79, 0x50, 0x50, 0x5C };  // "Erro"
 
 void mostrarGL(float g) {               // ex.: " 2.4 "
   int v = constrain((int)lroundf(g * 10), 0, 999);
@@ -151,102 +140,117 @@ float atualizarDcdt(float c) {
 }
 
 // Previsão geométrica: patamares P(n) ≈ P(n-1)·r
-void atualizarPrevisao(int n) {
+void atualizarPrevisao() {
   previsaoMin = -1;
-  if (n < 2) return;
-  float r = patamares[n - 1] / patamares[n - 2];
+  if (nPatamares < 2) return;
+  float r = patamares[nPatamares - 1] / patamares[nPatamares - 2];
   if (r <= 0 || r >= 0.95) return;          // não está a descer: sem previsão
-  int faltam = (int)ceil(log(ALVO_GL / patamares[n - 1]) / log(r));
+  int faltam = (int)ceil(log(ALVO_GL / patamares[nPatamares - 1]) / log(r));
   if (faltam < 1) faltam = 1;
   previsaoMin = (int)(faltam * duracaoMediaCiclo);
 }
 
-void fimDeCiclo(float patamar) {
-  int n = ciclo;                             // ciclos concluídos
-  if (n <= MAX_CICLOS) patamares[n - 1] = patamar;
+// A água foi trocada (detetado ou confirmado no botão): começa novo ciclo.
+void novoCiclo(const char* motivo) {
   int dur = minutosTotal - inicioCiclo;
-  duracaoMediaCiclo = (duracaoMediaCiclo * (n - 1) + dur) / n;
-  Serial.printf("   Ciclo %d: patamar %.2f g/L, duração %d min\n", n, patamar, dur);
+  if (nPatamares > 0) duracaoMediaCiclo = (duracaoMediaCiclo * (nPatamares - 1) + dur) / nPatamares;
+  Serial.printf("   Água trocada (%s). Começa o ciclo %d.\n", motivo, ciclo + 1);
+  ciclo++;
+  inicioCiclo = minutosTotal;
+  nHist = 0; contEstavel = 0; maxCiclo = 0;
+  mudarEstado(DEMOLHAR);
+}
+
+// Água saturada: regista o patamar, decide entre PRONTO e TROCAR.
+void fimDeCiclo(float patamar) {
+  if (nPatamares < MAX_CICLOS) patamares[nPatamares++] = patamar;
+  Serial.printf("   Ciclo %d: patamar %.2f g/L\n", ciclo, patamar);
 
   if (patamar < ALVO_GL) {
-    Serial.println("   *** BACALHAU PRONTO! *** (aqui vai a notificação Telegram)");
-    valvulas(false, false);
+    notificar("Bacalhau PRONTO! Pode tirar da água.");
+    bip();
     mudarEstado(PRONTO);
     return;
   }
-  if (n <= MAX_CICLOS) atualizarPrevisao(n);
+  atualizarPrevisao();
+  char msg[120];
   if (previsaoMin >= 0)
-    Serial.printf("   Previsão: pronto em ~%d h %02d min (tempo simulado)\n",
-                  previsaoMin / 60, previsaoMin % 60);
-  mudarEstado(ESVAZIAR);
+    snprintf(msg, sizeof msg, "Hora de TROCAR a água (ciclo %d, %.1f g/L). Pronto em ~%d h %02d min.",
+             ciclo, patamar, previsaoMin / 60, previsaoMin % 60);
+  else
+    snprintf(msg, sizeof msg, "Hora de TROCAR a água (ciclo %d, %.1f g/L).", ciclo, patamar);
+  notificar(msg);
+  mudarEstado(TROCAR);
 }
 
+// Queda brusca do sal = alguém deitou água limpa.
+bool trocaDetetada(float c) {
+  return maxCiclo >= SAL_MIN_TROCA && c < FRACAO_TROCA * maxCiclo;
+}
+
+void IRAM_ATTR isrBotao() { botaoPremido = true; }
+
 void passo() {
-  float c = compensar(lerSal(), lerTemperatura());
   float t = lerTemperatura();
+  float c = compensar(lerSal(), t);
   bool alarmeTemp = t > TEMP_ALARME_C;
+  bool botao = botaoPremido; botaoPremido = false;
 
   switch (estado) {
-    case ENCHER:
-      valvulas(true, false);
-      if (nivelCheio()) {
-        valvulas(false, false);
-        nHist = 0; contEstavel = 0;
-        inicioCiclo = minutosTotal - minutosEstado;
-        mudarEstado(DEMOLHAR);
-      } else if (minutosEstado >= TIMEOUT_VALVULA) {
-        valvulas(false, false); mudarEstado(ERRO);
-      }
-      ecra.setSegments(TXT_ENCH);
-      break;
-
     case DEMOLHAR:
+      // Troca antecipada (antes do aviso): também é aceite.
+      if (botao || trocaDetetada(c)) {
+        if (maxCiclo > 0 && nPatamares < MAX_CICLOS) patamares[nPatamares++] = maxCiclo;
+        novoCiclo(botao ? "botão" : "queda do sal, antes do aviso");
+        break;
+      }
+      if (c > maxCiclo) maxCiclo = c;
       dcdt = atualizarDcdt(c);
+      // No 1.º ciclo só começa a contar quando houver sal (bacalhau na água)
+      if (ciclo == 1 && maxCiclo < SAL_MIN_TROCA) minutosEstado = 0;
       if (minutosEstado >= DEMOLHA_MIN && fabs(dcdt) < LIMIAR_DCDT) contEstavel++;
       else contEstavel = 0;
 
       if (contEstavel >= ESTAVEL_N) {
-        Serial.println("   Água saturada (dC/dt ~ 0) -> trocar");
+        Serial.println("   Água saturada (dC/dt ~ 0)");
         fimDeCiclo(c);
       } else if (minutosEstado >= DEMOLHA_MAX) {
-        Serial.println("   8 h passadas -> troca forçada");
+        Serial.println("   8 h passadas -> aviso de troca");
         fimDeCiclo(c);
       }
       // Ecrã alterna g/L e previsão (de 3 em 3 s), se houver previsão
-      if (previsaoMin >= 0 && (minutosEstado / 3) % 2 == 1)
-        mostrarHoras((previsaoMin + 59) / 60);
-      else
-        mostrarGL(c);
+      if (estado == DEMOLHAR) {
+        if (previsaoMin >= 0 && (minutosEstado / 3) % 2 == 1)
+          mostrarHoras((previsaoMin - (minutosTotal - inicioCiclo) + 59) / 60);
+        else
+          mostrarGL(c);
+      }
       break;
 
-    case ESVAZIAR:
-      valvulas(false, true);
-      if (nivelVazio()) {
-        valvulas(false, false);
-        ciclo++;
-        Serial.println("   >> Simula água limpa: roda o pot SAL para baixo.");
-        mudarEstado(ENCHER);
-      } else if (minutosEstado >= TIMEOUT_VALVULA) {
-        valvulas(false, false); mudarEstado(ERRO);
+    case TROCAR:
+      if (botao || trocaDetetada(c)) {
+        novoCiclo(botao ? "botão" : "queda do sal");
+        break;
       }
-      ecra.setSegments(TXT_ESVA);
+      if (minutosEstado > 0 && minutosEstado % LEMBRETE_MIN == 0) {
+        notificar("Lembrete: a água ainda não foi trocada.");
+      }
+      if (minutosEstado % 2 == 0) bip();
+      if (minutosEstado % 2) mostrarGL(c); else ecra.setSegments(TXT_TROC);
       break;
 
     case PRONTO:
       ecra.setSegments(TXT_PRON);
       break;
-
-    case ERRO:
-      valvulas(false, false);
-      ecra.setSegments(TXT_ERRO);
-      break;
   }
 
-  // LEDs e buzzer
-  bool alarme = alarmeTemp || estado == ERRO;
+  // LEDs e alarme de temperatura
   digitalWrite(PIN_LED_VERDE, estado == PRONTO);
-  digitalWrite(PIN_LED_VERM, alarme && (minutosTotal % 2 == 0));  // pisca
-  buzzer(alarme);
+  digitalWrite(PIN_LED_VERM, (alarmeTemp || estado == TROCAR) && (minutosTotal % 2 == 0));
+  if (alarmeTemp) {
+    bip();
+    if (minutosTotal % LEMBRETE_MIN == 0) notificar("Água acima de 7 °C! Verifique o frigorífico.");
+  }
 
   // Registo no monitor série (1 linha por minuto simulado)
   Serial.printf("[%4d min] %-8s ciclo %d | sal %.2f g/L | dC/dt %+.3f | T %.1f C%s\n",
@@ -263,16 +267,15 @@ void setup() {
   pinMode(PIN_LED_VERDE, OUTPUT);
   pinMode(PIN_LED_VERM, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_BOTAO, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_BOTAO), isrBotao, FALLING);
   analogReadResolution(12);
 
-  servoEncher.attach(PIN_SERVO_ENCH, 500, 2400);
-  servoEsvaziar.attach(PIN_SERVO_ESVZ, 500, 2400);
-  valvulas(false, false);
-
   ecra.setBrightness(5);
-  Serial.println("Fiel Amigo — simulação Wokwi. 1 s real = 1 min.");
+  Serial.println("Fiel Amigo — simulação Wokwi (troca manual). 1 s real = 1 min.");
   Serial.println("Pot SAL = sal na água (0–10 g/L). Pot TEMP = temperatura (0–15 C).");
-  mudarEstado(ENCHER);
+  Serial.println("Botão TROQUEI = confirmar troca (opcional: baixar o pot SAL também conta).");
+  mudarEstado(DEMOLHAR);
 }
 
 void loop() {
