@@ -14,6 +14,7 @@
  *   reset    -> recomeça do ciclo 1
  *   ip       -> mostra o endereço da página web
  *   tg       -> manda uma mensagem de teste pelo Telegram
+ * Os mesmos comandos funcionam na consola da página web.
  * (Sem Monitor Série: "echo ip > /dev/ttyUSB0" noutro terminal.)
  */
 
@@ -99,6 +100,48 @@ Estado estado = DEMOLHAR;
 Adafruit_ADS1115 ads;
 TM1637Display ecra(PIN_TM_CLK, PIN_TM_DIO);
 WebServer web(80);
+
+// ============ CONSOLA (Serial + cópia para a página web) ============
+// Tudo o que se imprime com con.print/printf/println vai para a série E fica
+// guardado nas últimas LOG_N linhas, que a página lê em /log (consola ao vivo).
+const int LOG_N = 80, LOG_W = 160;
+char     logLin[LOG_N][LOG_W];
+uint32_t logT[LOG_N];               // millis() de cada linha
+uint32_t logSeq = 0;                // n.º de linhas já fechadas
+char     logAtual[LOG_W];
+int      logLen = 0;
+
+class Consola : public Print {
+ public:
+  size_t write(uint8_t c) override {
+    Serial.write(c);
+    if (c == '\r') return 1;
+    if (c == '\n') {
+      logAtual[logLen] = 0;
+      int i = logSeq % LOG_N;
+      memcpy(logLin[i], logAtual, logLen + 1);
+      logT[i] = millis();
+      logSeq++; logLen = 0;
+      return 1;
+    }
+    if (logLen < LOG_W - 1) logAtual[logLen++] = c;
+    return 1;
+  }
+  size_t write(const uint8_t* b, size_t n) override {
+    for (size_t i = 0; i < n; i++) write(b[i]);
+    return n;
+  }
+};
+Consola con;
+
+// Leitura "ao vivo" de 10 em 10 s: só para a página e para a consola.
+// A lógica (trocas, pronto, previsão) continua a usar 1 leitura por minuto.
+const unsigned long VIVO_MS = 10000UL;
+const int VIVO_N = 90;              // 90 × 10 s = 15 min no gráfico "Ao vivo"
+int16_t vivoSal[VIVO_N];            // g/L × 100 (-1 = fora de água)
+int vivoIni = 0, vivoCont = 0;
+unsigned long ultimaVivo = 0;
+String cmdPendente = "";            // comando escrito na página (corre no loop)
 
 unsigned long ultimaAmostra = 0;
 int   minutosEstado = 0, minutosTotal = 0, ciclo = 1;
@@ -191,7 +234,7 @@ String urlEncode(const String& s) {
 }
 
 void notificar(const String& msg) {
-  Serial.println("   [AVISO] " + msg);
+  con.println("   [AVISO] " + msg);
   if (strlen(TG_TOKEN) == 0 || WiFi.status() != WL_CONNECTED) return;
   WiFiClientSecure cli;
   cli.setInsecure();                         // sem verificação de certificado (protótipo)
@@ -200,7 +243,7 @@ void notificar(const String& msg) {
                "/sendMessage?chat_id=" + TG_CHAT_ID + "&text=" + urlEncode("🐟 Fiel Amigo: " + msg);
   if (http.begin(cli, url)) {
     int code = http.GET();
-    if (code != 200) Serial.printf("   Telegram falhou (%d)\n", code);
+    if (code != 200) con.printf("   Telegram falhou (%d)\n", code);
     http.end();
   }
 }
@@ -256,7 +299,7 @@ void mostrarHoras(int h) {              // "  9h"
 // ============ LÓGICA ============
 void mudarEstado(Estado novo) {
   estado = novo; minutosEstado = 0;
-  Serial.printf(">> [%4d min] Estado: %s\n", minutosTotal, NOME_ESTADO[novo]);
+  con.printf(">> [%4d min] Estado: %s\n", minutosTotal, NOME_ESTADO[novo]);
 }
 
 // Atualiza o histórico e devolve o declive dC/dt (g/L por min) por regressão
@@ -309,7 +352,7 @@ void registarDuracao() {
 void fimDeCiclo(float patamar) {
   if (nPatamares < MAX_CICLOS) patamares[nPatamares++] = patamar;
   registarDuracao();
-  Serial.printf("   Ciclo %d: patamar %.2f g/L\n", ciclo, patamar);
+  con.printf("   Ciclo %d: patamar %.2f g/L\n", ciclo, patamar);
   if (patamar < ALVO_GL) {
     notificar(String("Bacalhau PRONTO! Sal na água: ") + String(patamar, 2) + " g/L.");
     bip(600);
@@ -339,6 +382,25 @@ void guardarHistorico(float c, float t) {
   histSal[i]  = foraDeAgua ? -1 : (int16_t)lroundf(c * 100);
   histTemp[i] = isnan(t) ? -999 : (int16_t)lroundf(t * 10);
   if (histCont < HIST_N) histCont++; else histIni = (histIni + 1) % HIST_N;
+}
+
+void guardarVivo(float c, bool fora) {
+  int i = (vivoIni + vivoCont) % VIVO_N;
+  vivoSal[i] = fora ? -1 : (int16_t)lroundf(c * 100);
+  if (vivoCont < VIVO_N) vivoCont++; else vivoIni = (vivoIni + 1) % VIVO_N;
+}
+
+void leituraAoVivo() {
+  float t = lerTemperatura();
+  float k;
+  bool fora = !medirK(k);
+  float k20 = fora ? 0 : compensarK(k, t);
+  float c = fora ? 0 : kParaGL(k20);
+  foraDeAgua = fora; kAtual = k20; salAtual = c; tempAtual = t;
+  guardarVivo(c, fora);
+  if (fora) con.println("  ~ sonda fora de água");
+  else con.printf("  ~ K20 %.4f | sal %.2f g/L%s\n", k20, c,
+                  isnan(t) ? "" : (String(" | T ") + String(t, 1) + " C").c_str());
 }
 
 void IRAM_ATTR isrBotao() { botaoISR = true; }
@@ -377,6 +439,8 @@ void passo() {
   float c = foraDeAgua ? 0 : kParaGL(compensarK(k, t));
   kAtual = foraDeAgua ? 0 : compensarK(k, t);
   salAtual = c; tempAtual = t;
+  guardarVivo(c, foraDeAgua);
+  ultimaVivo = millis();
 
   bool pedido = pedidoTroca || botaoISR;
   pedidoTroca = false; botaoISR = false;
@@ -411,8 +475,8 @@ void passo() {
       if (ciclo == 1 && maxCiclo < SAL_MIN_TROCA) minutosEstado = 0;  // à espera do bacalhau
       if (minutosEstado >= DEMOLHA_MIN && aguaSaturada(dcdt, c)) contEstavel++;
       else contEstavel = 0;
-      if (contEstavel >= ESTAVEL_N)          { Serial.println("   Água saturada"); fimDeCiclo(c); }
-      else if (minutosEstado >= DEMOLHA_MAX) { Serial.println("   8 h passadas");  fimDeCiclo(c); }
+      if (contEstavel >= ESTAVEL_N)          { con.println("   Água saturada"); fimDeCiclo(c); }
+      else if (minutosEstado >= DEMOLHA_MAX) { con.println("   8 h passadas");  fimDeCiclo(c); }
       if (estado == DEMOLHAR) {
         int falta = previsaoMin - (minutosTotal - inicioCiclo);
         if (previsaoMin >= 0 && falta > 0 && (minutosEstado / 3) % 2 == 1) mostrarHoras((falta + 59) / 60);
@@ -438,7 +502,7 @@ void passo() {
   if (alarmeTemp) bip();
 
   guardarHistorico(c, t);
-  Serial.printf("[%4d min] %-8s ciclo %d | K20 %.4f | sal %.2f g/L | dC/dt %+.3f | T %.1f C%s\n",
+  con.printf("[%4d min] %-8s ciclo %d | K20 %.4f | sal %.2f g/L | dC/dt %+.3f | T %.1f C%s\n",
                 minutosTotal, NOME_ESTADO[estado], ciclo, kAtual, c,
                 (estado == DEMOLHAR && !isnan(dcdt)) ? dcdt : 0.0, isnan(t) ? -99.0 : t,
                 foraDeAgua ? "  (sonda fora de água)" : "");
@@ -448,50 +512,161 @@ void passo() {
 
 // ============ CALIBRAÇÃO (comando "cal") ============
 void calibrar() {
-  Serial.println("Calibração: sonda na solução, sem mexer. 20 leituras...");
+  con.println("Calibração: sonda na solução, sem mexer. 20 leituras...");
   float soma = 0, somaT = 0; int n = 0;
   for (int i = 0; i < 20; i++) {
     float k, t = lerTemperatura();
     if (medirK(k)) { soma += compensarK(k, t); somaT += isnan(t) ? 20 : t; n++; }
     delay(250);
   }
-  if (n == 0) { Serial.println("Sonda fora de água."); return; }
-  Serial.printf("K20 médio = %.4f  (T média %.1f C, %d leituras). Põe este valor em CAL_K.\n",
+  if (n == 0) { con.println("Sonda fora de água."); return; }
+  con.printf("K20 médio = %.4f  (T média %.1f C, %d leituras). Põe este valor em CAL_K.\n",
                 soma / n, somaT / n, n);
 }
 
 // ============ PÁGINA WEB ============
 const char PAGINA[] PROGMEM = R"HTML(<!doctype html><html lang="pt"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Fiel Amigo</title>
-<style>body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f4f1ea;color:#1d2a33}
-h1{margin:0 0 4px;font-size:22px}.e{font-size:28px;font-weight:700;margin:8px 0}
-.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}.c{background:#fff;border-radius:12px;padding:12px}
-.c b{display:block;font-size:24px}canvas{width:100%;height:220px;background:#fff;border-radius:12px;margin-top:12px}
-button,select{font-size:16px;padding:10px;border-radius:10px;border:0;margin-top:12px}
-button{background:#1d5f8a;color:#fff;width:100%}.TROCAR{color:#c0392b}.PRONTO{color:#1e8449}</style></head>
-<body><h1>🐟 Fiel Amigo</h1><div>Sonda de demolha</div><div id="e" class="e">…</div>
-<div class="g"><div class="c">Sal<b id="s">–</b>g/L</div><div class="c">Temperatura<b id="t">–</b>°C</div>
-<div class="c">Ciclo<b id="ci">–</b></div><div class="c">Pronto em<b id="p">–</b></div></div>
-<canvas id="g" width="600" height="220"></canvas>
-<button onclick="fetch('/troquei',{method:'POST'}).then(a)">Troquei a água</button>
-<select id="al" onchange="fetch('/alvo?v='+this.value,{method:'POST'})">
-<option value="0.7">Pouco sal (0,7 g/L)</option><option value="1.0">Normal (1,0 g/L)</option>
-<option value="1.4">Mais salgado (1,4 g/L)</option></select>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fiel Amigo</title>
+<style>
+:root{--bg:#eef2f4;--card:#fff;--ink:#14212b;--mut:#6b7c88;--line:#dde4e9;--sal:#1f6fb2;--temp:#d9822b;--ok:#1e8a57;--warn:#c8402f;--alvo:#1e8a57;--term:#0e1620;--termink:#cfe3f2;--termmut:#5d7487;--acc:#1f6fb2;--accink:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1218;--card:#131d26;--ink:#e3ecf2;--mut:#8aa0b0;--line:#22313d;--sal:#5fb0f0;--temp:#f0a95a;--ok:#46c487;--warn:#f0705e;--alvo:#46c487;--term:#070c11;--termink:#cfe3f2;--termmut:#56707f;--acc:#5fb0f0;--accink:#06131d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+.w{max-width:1100px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.logo{width:42px;height:42px;border-radius:12px;background:var(--acc);display:grid;place-items:center;font-size:24px}
+h1{margin:0;font-size:20px}.sub{color:var(--mut);font-size:13px}
+.chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;padding:4px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.chip.on{color:var(--ok)}.chip.off{color:var(--warn)}
+.hero{display:grid;grid-template-columns:1.3fr 1fr;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.est{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut)}
+.estado{font-size:30px;font-weight:750;margin:2px 0 10px}.estado.TROCAR{color:var(--warn)}.estado.PRONTO{color:var(--ok)}
+.big{display:flex;align-items:baseline;gap:8px}.big b{font-size:64px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--sal)}
+.big span{color:var(--mut)}
+.bar{height:10px;border-radius:99px;background:var(--line);position:relative;margin:14px 0 6px;overflow:visible}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--sal);transition:width .6s}
+.bar u{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--alvo)}
+.legend{display:flex;justify-content:space-between;font-size:12px;color:var(--mut)}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kpi{background:var(--bg);border-radius:12px;padding:10px 12px}.kpi small{color:var(--mut);font-size:12px}
+.kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+button,select,input{font:inherit;border-radius:10px;border:1px solid var(--line);padding:9px 12px;background:var(--card);color:var(--ink)}
+button{cursor:pointer}button.p{background:var(--acc);border-color:var(--acc);color:var(--accink);font-weight:600;flex:1}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.ct{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px}.ct h2{font-size:15px;margin:0}.ct span{font-size:12px;color:var(--mut)}
+canvas{width:100%;height:210px;display:block}
+.term{background:var(--term);border-radius:16px;margin-top:12px;overflow:hidden;border:1px solid var(--line)}
+.tb{display:flex;align-items:center;gap:8px;padding:10px 14px;color:var(--termmut);font-size:13px;border-bottom:1px solid #1c2a36;flex-wrap:wrap}
+.dots i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;background:#3a4a57}
+.dots i:nth-child(1){background:#e5534b}.dots i:nth-child(2){background:#d6a443}.dots i:nth-child(3){background:#4fb06a}
+.tb label{display:flex;gap:5px;align-items:center;cursor:pointer}
+#log{height:320px;overflow:auto;padding:10px 14px;font:12.5px/1.5 ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;color:var(--termink);white-space:pre-wrap;word-break:break-word}
+#log .t{color:var(--termmut)}#log .v{color:#7f97a8}#log .a{color:#ffd479}#log .e{color:#9fe0b6;font-weight:600}#log .x{color:#ff8a7a}#log .c{color:#7cc4ff}
+.cmd{display:flex;gap:6px;padding:10px 14px;border-top:1px solid #1c2a36;flex-wrap:wrap}
+.cmd input{flex:1;min-width:140px;background:#0b131b;border-color:#1c2a36;color:var(--termink);font-family:ui-monospace,Menlo,monospace}
+.cmd button{background:#14212c;border-color:#1c2a36;color:var(--termink);font-family:ui-monospace,Menlo,monospace;font-size:13px;padding:8px 10px}
+.foot{color:var(--mut);font-size:12px;text-align:center;margin:14px 0 4px}
+@media (max-width:760px){.hero,.grid2{grid-template-columns:1fr}.big b{font-size:52px}.chips{margin-left:0}}
+</style></head><body><div class="w">
+<header><div class="logo">🐟</div><div><h1>Fiel Amigo</h1><div class="sub">Sonda de demolha de bacalhau · Sal Q.B.</div></div>
+<div class="chips"><span class="chip" id="cn">a ligar…</span><span class="chip" id="wf">Wi-Fi</span><span class="chip" id="tg">Telegram</span><span class="chip" id="up">–</span></div></header>
+
+<div class="hero">
+ <div class="card"><div class="est">Estado</div><div class="estado" id="e">…</div>
+  <div class="big"><b id="s">–</b><span>g/L de sal na água</span></div>
+  <div class="bar"><i id="bi"></i><u id="bu"></u></div>
+  <div class="legend"><span>0</span><span id="la">alvo –</span><span id="lm">–</span></div>
+  <div class="acts"><button class="p" onclick="post('/troquei').then(()=>{toast('Troca registada')})">Troquei a água</button>
+  <select id="al" onchange="post('/alvo?v='+this.value)"><option value="0.7">Pouco sal · 0,7</option><option value="1.0">Normal · 1,0</option><option value="1.4">Mais salgado · 1,4</option></select></div>
+ </div>
+ <div class="card kpis">
+  <div class="kpi"><small>Temperatura</small><b id="t">–</b></div>
+  <div class="kpi"><small>Pronto em</small><b id="p">–</b></div>
+  <div class="kpi"><small>Ciclo de água</small><b id="ci">–</b></div>
+  <div class="kpi"><small>Tempo neste estado</small><b id="me">–</b></div>
+  <div class="kpi"><small>Subida do sal</small><b id="dc">–</b></div>
+  <div class="kpi"><small>K20 (condutância rel.)</small><b id="k">–</b></div>
+ </div>
+</div>
+
+<div class="grid2">
+ <div class="card"><div class="ct"><h2>Ao vivo</h2><span id="vl">últimos 15 min</span></div><canvas id="cv"></canvas></div>
+ <div class="card"><div class="ct"><h2>Sal por ciclo</h2><span>pico de cada água vs. alvo</span></div><canvas id="cp"></canvas></div>
+</div>
+<div class="card" style="margin-top:12px"><div class="ct"><h2>Histórico</h2><span><b style="color:var(--sal)">━</b> sal (g/L) &nbsp; <b style="color:var(--temp)">━</b> temperatura (°C)</span></div><canvas id="ch" style="height:240px"></canvas></div>
+
+<div class="term"><div class="tb"><span class="dots"><i></i><i></i><i></i></span><span>Consola série · ao vivo</span>
+ <label style="margin-left:auto"><input type="checkbox" id="fv" checked> leituras de 10 s</label><label><input type="checkbox" id="as" checked> seguir</label></div>
+ <div id="log"></div>
+ <form class="cmd" onsubmit="cmd(ci2.value);ci2.value='';return false"><input id="ci2" placeholder="comando (ajuda, ip, tg, cal, troquei, reset)" autocomplete="off">
+ <button type="button" onclick="cmd('ip')">ip</button><button type="button" onclick="cmd('tg')">tg</button><button type="button" onclick="cmd('cal')">cal</button><button type="button" onclick="cmd('ajuda')">ajuda</button></form>
+</div>
+<div class="foot" id="ft">Atualiza sozinho · página servida pelo ESP32</div>
+</div>
 <script>
-const $=id=>document.getElementById(id);
-function a(){fetch('/dados').then(r=>r.json()).then(d=>{
- const txt={DEMOLHAR:'A demolhar',TROCAR:'Hora de trocar a água!',PRONTO:'Pronto! 🎉'};
- $('e').textContent=d.fora?'Sonda fora de água':txt[d.estado];$('e').className='e '+d.estado;
- $('s').textContent=d.fora?'–':d.sal.toFixed(2);$('t').textContent=d.temp==null?'–':d.temp.toFixed(1);
- $('ci').textContent=d.ciclo;$('p').textContent=d.estado=='PRONTO'?'já':(d.prev<0?'a calcular':Math.floor(d.prev/60)+' h '+(d.prev%60)+' min');
- $('al').value=d.alvo.toFixed(1);desenha(d.hs,d.ht,d.alvo);});}
-function desenha(hs,ht,alvo){const c=$('g'),x=c.getContext('2d'),W=c.width,H=c.height;x.clearRect(0,0,W,H);
- const v=hs.filter(s=>s>=0),m=Math.max(2,...v)/100*1.1,n=Math.max(hs.length-1,1);
- const Y=g=>H-20-(g/m)*(H-30);x.font='12px sans-serif';x.fillStyle='#888';x.fillText(m.toFixed(1)+' g/L',4,12);
- x.strokeStyle='#1e8449';x.setLineDash([5,4]);x.beginPath();x.moveTo(0,Y(alvo));x.lineTo(W,Y(alvo));x.stroke();x.setLineDash([]);
- x.strokeStyle='#1d5f8a';x.lineWidth=2;x.beginPath();let up=false;
- hs.forEach((s,i)=>{if(s<0){up=false;return}const X=i/n*W,Yy=Y(s/100);up?x.lineTo(X,Yy):x.moveTo(X,Yy);up=true});x.stroke();}
-a();setInterval(a,5000);</script></body></html>)HTML";
+const $=id=>document.getElementById(id),css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const EST={DEMOLHAR:'A demolhar',TROCAR:'Hora de trocar a água!',PRONTO:'Pronto a cozinhar 🎉'};
+let D=null,seq=0,okAt=0;
+function post(u){return fetch(u,{method:'POST'})}
+function cmd(c){c=c.trim();if(c)post('/cmd?c='+encodeURIComponent(c)).then(pollLog)}
+function toast(m){$('ft').textContent=m;setTimeout(()=>$('ft').textContent='Atualiza sozinho · página servida pelo ESP32',2500)}
+function hm(m){m=Math.max(0,Math.round(m));return m<60?m+' min':Math.floor(m/60)+' h '+String(m%60).padStart(2,'0')}
+function dur(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'d ':'')+(h?h+'h ':'')+m+'min'}
+function chip(id,txt,on){const c=$(id);c.textContent=txt;c.className='chip '+(on===true?'on':on===false?'off':'')}
+function dados(){fetch('/dados').then(r=>r.json()).then(d=>{D=d;okAt=Date.now();
+ chip('cn','● ligado',true);
+ chip('wf',d.ap?'Rede FielAmigo (AP)':'Wi-Fi '+d.rssi+' dBm',d.ap?null:d.rssi>-75);
+ chip('tg',d.tg?'Telegram ativo':'Telegram desligado',d.tg);chip('up','ligado há '+dur(d.up));
+ const e=$('e');e.textContent=d.fora?'Sonda fora de água':EST[d.estado];e.className='estado '+d.estado;
+ $('s').textContent=d.fora?'–':d.sal.toFixed(2);
+ const mx=Math.max(2,Math.ceil((Math.max(d.sal,...d.pat,d.alvo*2))*1.2));
+ $('bi').style.width=Math.min(100,(d.fora?0:d.sal)/mx*100)+'%';$('bu').style.left=(d.alvo/mx*100)+'%';
+ $('la').textContent='alvo '+d.alvo.toFixed(1)+' g/L';$('lm').textContent=mx+' g/L';
+ $('t').textContent=d.temp==null?'sem NTC':d.temp.toFixed(1)+' °C';
+ $('p').textContent=d.estado=='PRONTO'?'já!':(d.prev<0?'a aprender…':hm(d.prev));
+ $('ci').textContent=d.ciclo+'.ª água';$('me').textContent=hm(d.min_estado);
+ $('dc').textContent=d.dcdt==null?'a medir…':(d.sal>0.05?(d.dcdt*60/d.sal*100).toFixed(1)+' %/h':(d.dcdt*60).toFixed(2)+' g/L/h');
+ $('k').textContent=d.k.toFixed(4);
+ if(document.activeElement!==$('al'))$('al').value=d.alvo.toFixed(1);
+ $('vl').textContent=d.demo?'modo demo (1 s = 1 min)':'1 leitura a cada '+d.vivo_s+' s';
+ desenhar();}).catch(()=>{if(Date.now()-okAt>12000)chip('cn','● sem ligação',false)})}
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function cls(s){if(/^\s*~/.test(s))return'v';if(/AVISO/.test(s))return'a';if(/^>>/.test(s))return'e';if(/ERRO|falhou/.test(s))return'x';if(/^>/.test(s))return'c';return''}
+function pollLog(){fetch('/log?desde='+seq).then(r=>r.json()).then(j=>{if(!j.l.length){seq=j.seq;return}
+ const L=$('log'),base=Date.now()-j.agora;let h='';
+ for(const [t,s] of j.l){const c=cls(s),d=new Date(base+t);
+  h+='<div class="'+c+'"'+(c=='v'&&!$('fv').checked?' style="display:none"':'')+'><span class="t">'+d.toTimeString().slice(0,8)+'  </span>'+esc(s)+'</div>'}
+ L.insertAdjacentHTML('beforeend',h);while(L.children.length>400)L.firstChild.remove();
+ if($('as').checked)L.scrollTop=L.scrollHeight;seq=j.seq}).catch(()=>{})}
+$('fv').onchange=()=>{for(const n of $('log').querySelectorAll('.v'))n.style.display=$('fv').checked?'':'none'};
+function prep(c){const r=c.getBoundingClientRect(),p=devicePixelRatio||1;c.width=r.width*p;c.height=r.height*p;const x=c.getContext('2d');x.scale(p,p);return [x,r.width,r.height]}
+function eixos(x,W,H,P,mx,un,lab){x.font='11px system-ui';x.fillStyle=css('--mut');x.strokeStyle=css('--line');x.lineWidth=1;
+ for(let i=0;i<=4;i++){const v=mx*i/4,y=P.t+(H-P.t-P.b)*(1-i/4);x.beginPath();x.moveTo(P.l,y);x.lineTo(W-P.r,y);x.stroke();x.fillText(v.toFixed(mx<5?1:0),4,y+4)}
+ x.fillText(un,4,10);lab.forEach(([f,t])=>{const X=P.l+(W-P.l-P.r)*f;x.textAlign=f>.9?'right':f<.1?'left':'center';x.fillText(t,X,H-4)});x.textAlign='left'}
+function linha(x,arr,W,H,P,mx,cor,lw){const n=Math.max(arr.length-1,1);x.strokeStyle=cor;x.lineWidth=lw||2;x.lineJoin='round';x.beginPath();let up=false,last=null;
+ arr.forEach((v,i)=>{if(v==null){up=false;return}const X=P.l+(W-P.l-P.r)*i/n,Y=P.t+(H-P.t-P.b)*(1-Math.min(v,mx)/mx);up?x.lineTo(X,Y):x.moveTo(X,Y);up=true;last=[X,Y]});x.stroke();return last}
+function alvoL(x,W,H,P,mx,a){const Y=P.t+(H-P.t-P.b)*(1-a/mx);x.strokeStyle=css('--alvo');x.setLineDash([5,4]);x.beginPath();x.moveTo(P.l,Y);x.lineTo(W-P.r,Y);x.stroke();x.setLineDash([]);x.fillStyle=css('--alvo');x.fillText('alvo',W-P.r-26,Y-4)}
+function desenhar(){if(!D)return;const P={l:30,r:10,t:24,b:20};
+ {const [x,W,H]=prep($('cv'));const v=D.vs.map(s=>s<0?null:s/100);const mx=Math.max(1,...v.filter(a=>a!=null))*1.25;
+  eixos(x,W,H,P,mx,'g/L',[[0,'-'+Math.round(D.vs.length*D.vivo_s/60)+' min'],[1,'agora']]);alvoL(x,W,H,P,mx,D.alvo);
+  const l=linha(x,v,W,H,P,mx,css('--sal'),2.5);if(l){x.fillStyle=css('--sal');x.beginPath();x.arc(l[0],l[1],4,0,7);x.fill()}}
+ {const [x,W,H]=prep($('cp'));const p=D.pat.slice();if(D.estado!='PRONTO'&&!D.fora)p.push(D.sal);const mx=Math.max(D.alvo*2,...p)*1.2;
+  eixos(x,W,H,P,mx,'g/L',[]);const n=Math.max(p.length,4),bw=(W-P.l-P.r)/n;
+  p.forEach((v,i)=>{const h=(H-P.t-P.b)*v/mx,X=P.l+i*bw+bw*.18,Y=H-P.b-h;const atual=i==D.pat.length;
+   x.fillStyle=v<D.alvo?css('--ok'):css('--sal');x.globalAlpha=atual?.45:1;x.beginPath();x.roundRect?x.roundRect(X,Y,bw*.64,h,6):x.rect(X,Y,bw*.64,h);x.fill();x.globalAlpha=1;
+   x.fillStyle=css('--mut');x.textAlign='center';x.fillText((i+1)+'.ª'+(atual?' (agora)':''),X+bw*.32,H-4);x.fillText(v.toFixed(2),X+bw*.32,Y-4);x.textAlign='left'});
+  if(!p.length){x.fillStyle=css('--mut');x.fillText('Ainda sem ciclos completos',P.l+10,H/2)}alvoL(x,W,H,P,mx,D.alvo)}
+ {const [x,W,H]=prep($('ch'));const P2={l:30,r:34,t:24,b:20};const s=D.hs.map(a=>a<0?null:a/100),t=D.ht.map(a=>a<=-999?null:a/10);
+  const mx=Math.max(1,...s.filter(a=>a!=null))*1.25;const min=D.hs.length*D.amostra_s/60;
+  eixos(x,W,H,P2,mx,'g/L',[[0,min>0?'-'+hm(min):''],[1,'agora']]);alvoL(x,W,H,P2,mx,D.alvo);
+  const tv=t.filter(a=>a!=null);if(tv.length){const tm=Math.max(10,...tv)*1.2;x.fillStyle=css('--temp');x.textAlign='right';for(let i=0;i<=4;i++)x.fillText((tm*i/4).toFixed(0)+'°',W-2,P2.t+(H-P2.t-P2.b)*(1-i/4)+4);x.textAlign='left';linha(x,t,W,H,P2,tm,css('--temp'),1.5)}
+  linha(x,s,W,H,P2,mx,css('--sal'),2);if(!s.length){x.fillStyle=css('--mut');x.fillText('À espera da primeira leitura…',P2.l+10,H/2)}}}
+addEventListener('resize',desenhar);
+dados();pollLog();setInterval(dados,4000);setInterval(pollLog,1500);
+</script></body></html>)HTML";
 
 void webDados() {
   String j; j.reserve(histCont * 10 + 300);
@@ -500,7 +675,16 @@ void webDados() {
       ",\"fora\":" + (foraDeAgua ? "true" : "false") + ",\"ciclo\":" + ciclo +
       ",\"alvo\":" + String(ALVO_GL, 2) + ",\"k\":" + String(kAtual, 4) +
       ",\"prev\":" + (previsaoMin < 0 ? -1 : max(0, previsaoMin - (minutosTotal - inicioCiclo))) +
-      ",\"amostra_s\":" + (AMOSTRA_MS / 1000) + ",\"hs\":[";
+      ",\"amostra_s\":" + (AMOSTRA_MS / 1000) + ",\"vivo_s\":" + (VIVO_MS / 1000) +
+      ",\"dcdt\":" + ((estado == DEMOLHAR && !isnan(dcdt)) ? String(dcdt, 4) : String("null")) +
+      ",\"min_estado\":" + minutosEstado +
+      ",\"rssi\":" + WiFi.RSSI() + ",\"ap\":" + (WiFi.getMode() == WIFI_AP ? "true" : "false") +
+      ",\"tg\":" + (strlen(TG_TOKEN) ? "true" : "false") + ",\"demo\":" + (MODO_DEMO ? "true" : "false") +
+      ",\"up\":" + (millis() / 1000) + ",\"pat\":[";
+  for (int i = 0; i < nPatamares; i++) { if (i) j += ','; j += String(patamares[i], 2); }
+  j += "],\"vs\":[";
+  for (int i = 0; i < vivoCont; i++) { if (i) j += ','; j += (int)vivoSal[(vivoIni + i) % VIVO_N]; }
+  j += "],\"hs\":[";
   for (int i = 0; i < histCont; i++) { if (i) j += ','; j += (int)histSal[(histIni + i) % HIST_N]; }
   j += "],\"ht\":[";
   for (int i = 0; i < histCont; i++) { if (i) j += ','; j += (int)histTemp[(histIni + i) % HIST_N]; }
@@ -508,9 +692,33 @@ void webDados() {
   web.send(200, "application/json", j);
 }
 
+// Linhas novas da consola: /log?desde=N -> {"seq":..,"agora":ms,"l":[[ms,"texto"],..]}
+void webLog() {
+  uint32_t desde = web.arg("desde").toInt();
+  if (desde > logSeq) desde = 0;                       // o ESP32 reiniciou
+  if (logSeq - desde > (uint32_t)LOG_N) desde = logSeq - LOG_N;
+  String j; j.reserve((logSeq - desde) * 80 + 60);
+  j = "{\"seq\":" + String(logSeq) + ",\"agora\":" + String(millis()) + ",\"l\":[";
+  for (uint32_t n = desde; n < logSeq; n++) {
+    int i = n % LOG_N;
+    if (n > desde) j += ',';
+    j += "[" + String(logT[i]) + ",\"";
+    for (const char* c = logLin[i]; *c; c++) {
+      if (*c == '"' || *c == '\\') { j += '\\'; j += *c; }
+      else if ((uint8_t)*c < 0x20) j += ' ';
+      else j += *c;
+    }
+    j += "\"]";
+  }
+  j += "]}";
+  web.send(200, "application/json", j);
+}
+
 void iniciarWeb() {
   web.on("/", []() { web.send_P(200, "text/html", PAGINA); });
   web.on("/dados", webDados);
+  web.on("/log", webLog);
+  web.on("/cmd", HTTP_POST, []() { cmdPendente = web.arg("c"); web.send(200, "text/plain", "ok"); });
   web.on("/troquei", HTTP_POST, []() { pedidoTroca = true; web.send(200, "text/plain", "ok"); });
   web.on("/alvo", HTTP_POST, []() {
     float v = web.arg("v").toFloat();
@@ -522,27 +730,27 @@ void iniciarWeb() {
 
 void mostrarIP() {
   if (WiFi.status() == WL_CONNECTED)
-    Serial.printf("Wi-Fi \"%s\" ligado. Página: http://%s ou http://fielamigo.local (sinal %d dBm)\n",
+    con.printf("Wi-Fi \"%s\" ligado. Página: http://%s ou http://fielamigo.local (sinal %d dBm)\n",
                   WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
   else if (WiFi.getMode() == WIFI_AP)
-    Serial.printf("Modo AP: liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
+    con.printf("Modo AP: liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
                   WiFi.softAPIP().toString().c_str());
   else
-    Serial.printf("Wi-Fi \"%s\" em baixo (a tentar religar).\n", WIFI_SSID);
+    con.printf("Wi-Fi \"%s\" em baixo (a tentar religar).\n", WIFI_SSID);
 }
 
 void iniciarWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Wi-Fi");
-  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) { delay(500); Serial.print('.'); }
+  con.print("Wi-Fi");
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) { delay(500); con.print('.'); }
   if (WiFi.status() == WL_CONNECTED) {
     configTzTime(FUSO_HORARIO, "pool.ntp.org");   // hora para o modo noite
-    Serial.printf("\nLigado. Abre http://%s ou http://fielamigo.local\n", WiFi.localIP().toString().c_str());
+    con.printf("\nLigado. Abre http://%s ou http://fielamigo.local\n", WiFi.localIP().toString().c_str());
   } else {
     WiFi.mode(WIFI_AP);
     WiFi.softAP("FielAmigo", "bacalhau");
-    Serial.printf("\nSem Wi-Fi. Liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
+    con.printf("\nSem Wi-Fi. Liga-te à rede FielAmigo (pass: bacalhau) e abre http://%s\n",
                   WiFi.softAPIP().toString().c_str());
   }
   if (MDNS.begin("fielamigo")) MDNS.addService("http", "tcp", 80);
@@ -562,7 +770,7 @@ void setup() {
 
   Wire.begin(21, 22);
   if (!ads.begin(0x48)) {
-    Serial.println("ERRO: ADS1115 não encontrado (SDA 21, SCL 22, VDD 3V3, ADDR GND).");
+    con.println("ERRO: ADS1115 não encontrado (SDA 21, SCL 22, VDD 3V3, ADDR GND).");
     ecra.setSegments(TXT_ERRO);
     digitalWrite(PIN_LED_VERM, HIGH);
     while (true) delay(1000);
@@ -572,28 +780,43 @@ void setup() {
 
   iniciarWiFi();
   iniciarWeb();
-  Serial.println(MODO_DEMO ? "MODO DEMO: 1 s = 1 min." : "1 leitura por minuto.");
+  con.println(MODO_DEMO ? "MODO DEMO: 1 s = 1 min." : "1 leitura por minuto.");
   notificar("Ligado. Mete a sonda na água com o bacalhau.");
   mudarEstado(DEMOLHAR);
+}
+
+void executarComando(String cmd) {
+  cmd.trim();
+  if (cmd.length() == 0) return;
+  con.println("> " + cmd);
+  if (cmd == "cal") calibrar();
+  else if (cmd == "troquei") pedidoTroca = true;
+  else if (cmd == "reset") reiniciar();
+  else if (cmd == "ip") mostrarIP();
+  else if (cmd == "tg") {
+    if (strlen(TG_TOKEN) == 0) con.println("Telegram desligado (TG_TOKEN vazio no config.h).");
+    else notificar("Teste: o Telegram está a funcionar.");
+  }
+  else con.println("Comandos: cal, troquei, reset, ip, tg");
 }
 
 void loop() {
   web.handleClient();
 
   if (Serial.available()) {
-    String cmd = Serial.readStringUntil('\n'); cmd.trim();
-    if (cmd == "cal") calibrar();
-    else if (cmd == "troquei") pedidoTroca = true;
-    else if (cmd == "reset") reiniciar();
-    else if (cmd == "ip") mostrarIP();
-    else if (cmd == "tg") {
-      if (strlen(TG_TOKEN) == 0) Serial.println("Telegram desligado (TG_TOKEN vazio no config.h).");
-      else notificar("Teste: o Telegram está a funcionar.");
-    }
+    String cmd = Serial.readStringUntil('\n');
+    executarComando(cmd);
+  }
+  if (cmdPendente.length()) {
+    String cmd = cmdPendente; cmdPendente = "";
+    executarComando(cmd);
   }
 
   if (millis() - ultimaAmostra >= AMOSTRA_MS || ultimaAmostra == 0) {
     ultimaAmostra = millis();
     passo();
+  } else if (!MODO_DEMO && millis() - ultimaVivo >= VIVO_MS) {
+    ultimaVivo = millis();
+    leituraAoVivo();
   }
 }
