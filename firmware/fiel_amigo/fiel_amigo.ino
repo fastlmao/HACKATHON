@@ -61,13 +61,14 @@ const float ALFA_TEMP  = 0.02;    // condutividade varia ~2 %/°C
 // Calibração de 29/11 ~04:20: sonda de 2 parafusos M8 inox (<1 cm entre si, ~2 cm
 // de rosca na água), R1 = 979 Ω, sem NTC, sala. K = vB/vA médio (1 leitura/10 s,
 // firmware/baseline_parafusos). Soluções por colher/diluição, sem balança (±20 %).
-// Acima de ~3 g/L a sonda satura (4,5 g/L deu o mesmo K que 3 g/L): o valor é
-// extrapolado e a página mostra "> 3". Serve para tendências, não para precisão.
+// Acima de ~3 g/L a curva achata (4,5 g/L deu K ~8,5, ruidoso, e ficou de fora;
+// 7,5 g/L deu ~11,3): entre 3 e 7,5 o valor é grosseiro, acima de 7,5 a página
+// mostra "> 7.5". Serve para tendências, não para precisão.
 // O ponto 0 g/L (0,51) foi medido antes das taças salgadas: refazer com água nova.
-const int   N_CAL = 3;
-float CAL_K[N_CAL]  = { 0.51, 4.19, 8.21 };
-float CAL_GL[N_CAL] = { 0.0,  1.5,  3.0  };
-const float GL_MAX_FIAVEL = 3.0;   // acima disto a página mostra "> 3"
+const int   N_CAL = 4;
+float CAL_K[N_CAL]  = { 0.51, 4.19, 8.21, 11.3 };
+float CAL_GL[N_CAL] = { 0.0,  1.5,  3.0,  7.5  };
+const float GL_MAX_FIAVEL = 7.5;   // acima disto a página mostra "> 7.5"
 
 // NTC fora da montagem de teste (com o A3 a flutuar lia ~65 °C falsos).
 // Pôr true quando o NTC voltar a estar ligado (3V3 -> 10 kΩ -> A3 -> NTC -> GND).
@@ -654,7 +655,7 @@ function tags(d){const a=$('ag'),t=$('td');
  t.style.display='';const s=d.sal;
  if(s<0.3){a.textContent='💧 Água doce (sem sal)';a.className='tag doce'}
  else if(s<d.alvo){a.textContent='✓ Pouco sal (abaixo do alvo)';a.className='tag ok'}
- else if(s<=d.gl_max){a.textContent='🧂 Água com sal';a.className='tag sal'}
+ else if(s<=3){a.textContent='🧂 Água com sal';a.className='tag sal'}
  else{a.textContent='🧂🧂 Muito salgada';a.className='tag muito'}
  const v=[];for(let i=d.vs.length-1;i>=0&&v.length<6;i--){if(d.vs[i]<0)break;v.unshift(d.vs[i]/100)}
  if(v.length<4){t.textContent='… a medir tendência';t.className='tag flat';return}
