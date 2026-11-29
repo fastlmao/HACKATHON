@@ -31,33 +31,38 @@ Abrir no OpenSCAD e usar o Customizer para mudar medidas. **Tudo o que diz `MEDI
 
   A **aleta** de 2 mm entre eles passa 3 mm além das pontas: quando se tira a sonda, uma gota não fica a fazer ponte. **NTC** (gota 10k com termoretrátil, `NTC_D = 4`) a 13 mm da cabeça do parafuso mais próximo.
 - **Sem porca cativa** (só há 1 porca por parafuso): fundo da cabeça → terminal de olhal **M8** (ou anilha + fio enrolado) → porca, apertada com a **chave de 13** pela **janela** que a cabeça tem do lado da parede da taça.
-- Depois tapa-se a janela com fita, deita-se a sonda com a janela para cima e **enche-se pela janela** (epóxi ou cola quente) até tapar porcas e fios. O canal da haste enche-se até ~1 cm acima da linha MIN.
+- Depois deita-se a sonda com a janela para cima e **enche-se de cola quente pela janela** até tapar as porcas e os fios. A janela é 1,5 mm mais pequena do que a cavidade (`LABIO`): o bloco de cola fica preso por dentro e não sai mesmo que descole do PETG. À volta da janela há um rebaixo de 1,2 mm para a última camada.
+- Por fora, cada parafuso e o NTC têm um **anel rebaixado** de 1,5 mm (`ANEL_COLA`): leva cola antes de apertar e a cabeça do parafuso esmaga-a, como uma junta. É por aqui que a água entraria, ao longo da rosca.
 - A haste engrossa sozinha para a porca M8 caber (20 mm em vez de 14) e cresce para dentro da taça. Assim a cabeça não bate na parede da taça, que fecha para dentro à medida que desce.
 - **Flange** com 5 mm de espessura, **4 parafusos M3** (porca embutida por baixo) e **2 nervuras** até à haste, porque o cabo USB-C puxa a caixa.
 - `IMERSAO` passou para 70 mm por defeito, porque a cabeça M8 é mais alta. Se a água não chegar à linha MIN, o OpenSCAD avisa.
 
-## Opções de vedação
+## Vedação: cola quente (não há epóxi)
 
-| Opção | Bom para | Contras |
-|---|---|---|
-| **Cola quente** | Fixar coisas, protótipo rápido | Descola do PETG e do inox com o tempo, amolece a ~60 °C, deixa micro-fugas → leitura deriva (foi o que aconteceu com as pontas antigas) |
-| **Epóxi 2 componentes** (5 min ou, melhor, de vazamento/30 min) | **Cabeça e passagem dos parafusos/NTC** | Permanente (não se desmonta), precisa de ~1 h a curar |
-| **Termoretrátil com cola** (adhesive-lined 3:1) | Emendas de fios, entrada do NTC | Só vedação local |
-| **O-ring / cordão de silicone Ø2 mm** | Tampa da caixa (abre e fecha) | Precisa de ranhura bem impressa |
-| **Bucim PG9** (cabo 4–8 mm) | Entrada do cabo USB-C na caixa | ~1–2 €; o conector USB-C tem de passar no furo de 15,5 mm (MEDIR o cabo) |
+A cola quente não cola bem ao PETG nem ao inox: agarra-se mal e descola com o tempo. Por isso o desenho não depende da colagem, depende de a cola ficar **presa** (lábio da janela) e **comprimida** (anéis debaixo das cabeças dos parafusos). Regras:
 
-**Recomendação:** cabeça **vazada a epóxi** se houver; se não houver, **cola quente bem preenchida** pela janela (encher devagar, com a cabeça virada para cima e já morna, para não ficarem bolhas) e fazer obrigatoriamente o teste de deriva abaixo. Antes de qualquer coisa ir para a água, as pernas do NTC levam termoretrátil, senão a água faz curto entre elas. Resto: (o único sítio que fica submerso), fios com **termoretrátil com cola**, caixa com **tampa + cordão de silicone** e cabo por **bucim PG9** (ou, para a demo, furo + cola quente + laço de gota no cabo). A caixa está por cima da água: só precisa de aguentar salpicos, não imersão.
+1. **Tudo limpo e seco.** Lavar os parafusos com álcool (sem gordura). Lixar ligeiramente o interior da cavidade e os anéis (lixa 120): a cola agarra muito melhor a superfície áspera.
+2. **Aquecer as peças antes**, com o secador (ou uma pistola de calor ao longe), até estarem mornas ao toque (~50 °C, sem amolecer o PETG). Cola quente em plástico frio solidifica logo e fica só pousada: é daí que vêm as fugas.
+3. **Anéis primeiro:** encher o anel de cada parafuso e o do NTC, meter o parafuso logo a seguir e apertar a porca enquanto a cola ainda está mole. Deve sair um pouco de cola à volta da cabeça.
+4. **Encher a cavidade em 2–3 camadas**, com a janela para cima. Cada camada com o bico encostado ao fundo e a puxar para trás, sem levantar o bico (assim não ficam bolhas). Passar o secador entre camadas, para a camada nova fundir com a de baixo.
+5. **Última camada até cobrir o rebaixo** da janela e alisar com uma espátula quente (ou o bico da pistola). Opcional: pressionar por cima um retângulo de PETG ou de plástico enquanto a cola está mole.
+6. **Canal:** a cola não desce pelo canal de 6,5 mm. Sobe ~6 mm a partir da cavidade, e chega, porque o canal fica acima da água a partir daí. No topo da flange (lado seco), pôr um tampão de cola à volta dos fios.
+7. **Fios:** a água sobe por capilaridade entre o cobre e o isolamento. Na zona que fica dentro da cola, descarnar 5 mm a meio do fio e deixar a cola envolver o cobre. Pernas do NTC com termoretrátil antes de tudo.
+8. **Esperar 10 min** a arrefecer antes de pôr na água, e **não usar água quente** na taça: a cola amolece a partir de ~60 °C.
+9. **Teste de deriva (obrigatório com cola quente):** 30 min numa solução parada e tapada. Se o K variar mais de ~3 %, há uma fuga. Normalmente está num anel: refazer esse parafuso.
 
-Impressão (PETG): haste e cabeça com **100 % de enchimento** ou ≥ 6 perímetros (o FDM deixa passar água entre camadas); para ficar mesmo estanque, pincelar a cabeça com uma camada fina de epóxi. Caixa com 0,4 mm × 6 perímetros (`PAREDE = 2.4`). Pinça imprime deitada com a face da água na mesa, sem suportes.
+Outras vedações que continuam válidas: **termoretrátil com cola** nas emendas dos fios, **tampa com cordão de silicone Ø2 mm** na caixa e **bucim PG9** para o cabo USB-C (ou, para a demo, furo + cola quente + laço de gota no cabo). A caixa fica por cima da água: só precisa de aguentar salpicos.
+
+Impressão (PETG): haste e cabeça com **100 % de enchimento** ou ≥ 6 perímetros (o FDM deixa passar água entre camadas); sem epóxi, a impressão tem de ser estanque por si: 100 % de enchimento na cabeça e temperatura do bico ~5 °C acima do habitual, para as camadas fundirem bem. Caixa com 0,4 mm × 6 perímetros (`PAREDE = 2.4`). Pinça imprime deitada com a face da água na mesa, sem suportes.
 
 ## Montagem (ordem)
 
 1. Imprimir `pinca_M8` (deitada, face da água na mesa, janela para cima), `caixa`, `tampa`.
 2. Fios SAL e COMUM: terminal de olhal M8 cravado/soldado (ou ponta descarnada em laço + anilha). NTC: soldar 2 fios, termoretrátil em cada perna e outro por cima dos dois.
 3. Passar os 4 fios pelo canal, de cima para baixo, até saírem pela janela.
-4. Parafuso por baixo; pela janela, olhal + porca; apertar com a chave de 13.
-5. NTC no furo, a sair `NTC_SAI` mm. Tapar o furo por fora com fita até o enchimento curar.
-6. Tapar a janela com fita, deitar a sonda com a janela para cima, encher a cavidade (epóxi ou cola quente). Depois, de pé, encher o canal até ~1 cm acima de MIN.
+4. Encher de cola o anel de um parafuso, metê-lo por baixo e, pela janela, pôr o olhal e a porca. Apertar com a chave de 13 enquanto a cola está mole. Repetir para o outro.
+5. NTC no furo, a sair `NTC_SAI` mm, com cola no anel à volta.
+6. Deitar a sonda com a janela para cima, aquecer com o secador e encher a cavidade de cola quente (ver as regras acima). Tampão de cola no topo do canal.
 7. Aparafusar a pinça ao fundo da caixa (4× M3, porcas embutidas na flange) + cordão de cola quente à volta do furo dos fios.
 8. Eletrónica na caixa, cabo USB-C pelo bucim, tampa. Ligar o NTC: 3V3 → 10 kΩ → A3 → NTC → GND, confirmar que lê a temperatura ambiente e pôr `USAR_NTC = true`.
 9. **Recalibrar** com `cal` e a sonda montada: os `CAL_K` atuais (pinos Dupont a 15 mm) não passam para a sonda nova. Mexer cada solução 20–30 s, elétrodos parados, esperar 10 s e usar a média. Repetir o ponto de ~2,2 g/L, que está fora da reta (issue #13).
@@ -73,7 +78,7 @@ A demolha deve ser feita no frigorífico (DECO). A resposta ao júri do issue #1
 
 - 2× parafuso M8×30 inox A2 + porcas (**já temos**), **2 terminais de olhal M8** (furo 8,4 mm), chave de 13 — ou 2× M3×16 inox + porcas + olhais M3
 - O NTC 10k atual com termoretrátil (ou um NTC à prova de água em tubo de inox Ø5: `NTC_D = 5.2`)
-- Epóxi 2 componentes (ou cola quente), termoretrátil com cola, bucim PG9, cordão de silicone Ø2 mm (opcional)
+- Cola quente (bastões transparentes, que se vê melhor se há bolhas), lixa 120, álcool, secador, termoretrátil com cola, bucim PG9, cordão de silicone Ø2 mm (opcional)
 - 4× M3×8 (tampa), 4× M3×10 + porca (pinça à caixa)
 - Placa perfurada 7×5 cm (já na lista), barras fêmea 2,54 mm
 

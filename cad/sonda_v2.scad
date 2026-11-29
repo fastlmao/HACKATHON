@@ -12,7 +12,7 @@
 //     ALETA isolante entre eles e o NTC encapsulado.
 //     A cabeça tem uma JANELA do lado da parede da taça: mete-se a porca e
 //     o olhal, aperta-se com a chave, tapa-se com fita e enche-se por lá
-//     (epóxi ou cola quente) -> só inox, enchimento e NTC tocam na água.
+//     com COLA QUENTE -> só inox, cola e NTC tocam na água.
 //   - Linha de NÍVEL MÍNIMO gravada na haste.
 //
 //  Peças a imprimir (mudar PECA):  "caixa", "tampa", "pinca".
@@ -58,6 +58,11 @@ CAB_PAREDE = 2.0;   // paredes da cavidade
 CAV_FOLGA  = 5;     // altura livre na cavidade por cima da porca (fios + enchimento)
 TERMINAL_E = 1.0;   // espessura do terminal de olhal (ou anilha + fio)
 JANELA     = true;  // janela na face do lado da parede da taça: meter porcas/olhais e encher
+/* [Vedação com cola quente] */
+LABIO      = 1.5;   // a janela é mais pequena que a cavidade: o bloco de cola fica preso (não sai)
+REBAIXO    = 1.2;   // rebaixo à volta da janela, para a última camada de cola (ou tampinha) assentar
+REBAIXO_L  = 2.5;   // largura do rebaixo
+ANEL_COLA  = 1.5;   // rebaixo por fora à volta de cada parafuso e do NTC: leva cola = junta
 
 /* [NTC] */
 NTC_D      = 4.0;   // gota NTC 10k + termoretrátil (MEDIR); 5,2 se for tubo de inox Ø5
@@ -226,10 +231,21 @@ module pinca() {
             cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
         // JANELA na face do lado da parede da taça (y máx.): entra a porca, o olhal e a
         // chave; depois tapa-se com fita, deita-se a sonda e enche-se por aqui (issue #14)
-        if (JANELA) translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE, Z_CAV])
-            cube([CAB_C - 2*CAB_PAREDE, CAB_P/2 + 1, CAV_A]);
+        if (JANELA) {
+            // abertura (menor que a cavidade em LABIO: a cola fica presa por dentro)
+            translate([-CAB_C/2 + CAB_PAREDE + LABIO, Y_HASTE, Z_CAV + LABIO])
+                cube([CAB_C - 2*CAB_PAREDE - 2*LABIO, CAB_P/2 + 1, CAV_A - 2*LABIO]);
+            // rebaixo exterior à volta da janela
+            translate([-CAB_C/2 + CAB_PAREDE + LABIO - REBAIXO_L, Y_HASTE + CAB_P/2 - REBAIXO, Z_CAV + LABIO - REBAIXO_L])
+                cube([CAB_C - 2*CAB_PAREDE - 2*LABIO + 2*REBAIXO_L, REBAIXO + 1, CAV_A - 2*LABIO + 2*REBAIXO_L]);
+        }
         // furos de passagem dos parafusos (sem porca cativa)
-        for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = PARAF_D, h = FUNDO + 1);
+        for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) {
+            cylinder(d = PARAF_D, h = FUNDO + 1);
+            // anel por fora: enche-se de cola antes de apertar -> a cabeça do parafuso esmaga-a (junta)
+            if (ANEL_COLA > 0) cylinder(d = PCAB_D + 3, h = ANEL_COLA);
+        }
+        if (ANEL_COLA > 0) translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = NTC_D + 4, h = ANEL_COLA);
         // NTC (gota com termoretrátil, ou tubo de inox), atravessa o fundo da cabeça
         translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = NTC_D, h = CAB_A);
         // fixação à caixa (M3, porca por baixo da flange)
@@ -259,14 +275,14 @@ module parafusos_e_ntc() {
     }
     color("#333") translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - NTC_SAI]) cylinder(d = NTC_D - 0.3, h = NTC_SAI + FUNDO);
 }
-module epoxi() {   // enchimento: cavidade (cheia pela janela) + canal até ~10 mm acima do nível
-    color("#e8c547", 0.85) intersection() {
-        union() {
-            translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
-                cube([CAB_C - 2*CAB_PAREDE, CAB_P - CAB_PAREDE, CAV_A]);
-            translate([0, Y_HASTE, Z_CAV]) cylinder(d = CANAL_D, h = -Z_CAV + Z_CAB_TOPO + NIVEL_ACIMA + 10);
-        }
-        translate([-100, -100, -500]) cube([200, 200, 500 + Z_CAB_TOPO + NIVEL_ACIMA + 10]);
+module cola() {   // cola quente: cavidade + janela (entra pela janela) + tampão no topo do canal
+    color("#f3e9b5", 0.9) {
+        translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
+            cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
+        if (JANELA) translate([-CAB_C/2 + CAB_PAREDE + LABIO, Y_HASTE, Z_CAV + LABIO])
+            cube([CAB_C - 2*CAB_PAREDE - 2*LABIO, CAB_P/2 - REBAIXO, CAV_A - 2*LABIO]);
+        translate([0, Y_HASTE, Z_CAV + CAV_A - e]) cylinder(d = CANAL_D, h = CAB_PAREDE + 6);  // a cola sobe ~6 mm no canal
+        translate([0, Y_HASTE, FLANGE_E - 4]) cylinder(d = CANAL_D, h = 4);                    // tampão no topo (lado seco)
     }
 }
 module eletronica() {
@@ -287,7 +303,7 @@ module taca_corte() {  // borda da taça, para referência
 module montagem(dz = 0) {
     color("#2f7d6d") pinca();
     parafusos_e_ntc();
-    epoxi();
+    cola();
     translate([0, 0, FLANGE_E + dz]) {
         color("#e7e3d8") caixa();
         translate([0, 0, dz]) eletronica();
@@ -301,7 +317,7 @@ module fatia() translate([-200, Y_HASTE, -300]) cube([400, 60, 600]);
 if (PECA == "corte") {  // corte pelo eixo da haste, visto do lado da água
     color("#2f7d6d") render() intersection() { pinca(); fatia(); }
     color("silver") render() intersection() { parafusos_e_ntc(); fatia(); }
-    color("#e8c547") render() intersection() { epoxi(); fatia(); }
+    color("#f3e9b5") render() intersection() { cola(); fatia(); }
     translate([0, 0, FLANGE_E]) {
         color("#e7e3d8") render() intersection() { caixa(); translate([0, 0, -FLANGE_E]) fatia(); }
         color("#333") render() intersection() { eletronica(); translate([0, 0, -FLANGE_E]) fatia(); }
