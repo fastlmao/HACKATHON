@@ -58,12 +58,16 @@ const float NTC_BETA   = 3950.0;  // confirmar na ficha do NTC
 const float ALFA_TEMP  = 0.02;    // condutividade varia ~2 %/°C
 
 // Calibração: K20 = R/Rw (condutância relativa, corrigida para 20 °C) -> g/L.
-// Calibração de 28/11 ~19:50: sonda com estabilizador de 1,5 cm, R1 = 979 Ω, sem NTC,
-// temperatura da sala. K = vB/vA médio de cada taça; interpolação por troços.
-// Ponto de 10 g/L medido às 20:25 com o firmware real (K20 = 1.0549, estável).
-const int   N_CAL = 4;
-float CAL_K[N_CAL]  = { 0.0917, 0.382, 0.521, 1.0549 };
-float CAL_GL[N_CAL] = { 0.0,    2.2,   4.2,   10.0 };
+// Calibração de 29/11 ~04:20: sonda de 2 parafusos M8 inox (<1 cm entre si, ~2 cm
+// de rosca na água), R1 = 979 Ω, sem NTC, sala. K = vB/vA médio (1 leitura/10 s,
+// firmware/baseline_parafusos). Soluções por colher/diluição, sem balança (±20 %).
+// Acima de ~3 g/L a sonda satura (4,5 g/L deu o mesmo K que 3 g/L): o valor é
+// extrapolado e a página mostra "> 3". Serve para tendências, não para precisão.
+// O ponto 0 g/L (0,51) foi medido antes das taças salgadas: refazer com água nova.
+const int   N_CAL = 3;
+float CAL_K[N_CAL]  = { 0.51, 4.19, 8.21 };
+float CAL_GL[N_CAL] = { 0.0,  1.5,  3.0  };
+const float GL_MAX_FIAVEL = 3.0;   // acima disto a página mostra "> 3"
 
 // NTC fora da montagem de teste (com o A3 a flutuar lia ~65 °C falsos).
 // Pôr true quando o NTC voltar a estar ligado (3V3 -> 10 kΩ -> A3 -> NTC -> GND).
@@ -552,6 +556,10 @@ h1{margin:0;font-size:20px}.sub{color:var(--mut);font-size:13px}
 .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--sal);transition:width .6s}
 .bar u{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--alvo)}
 .legend{display:flex;justify-content:space-between;font-size:12px;color:var(--mut)}
+.tags{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 2px}
+.tag{font-size:14px;font-weight:650;padding:6px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line)}
+.tag.doce{color:var(--sal)}.tag.ok{color:var(--ok)}.tag.sal{color:var(--temp)}.tag.muito{color:var(--warn)}
+.tag.up{color:var(--warn)}.tag.down{color:var(--ok)}.tag.flat{color:var(--mut)}
 .kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .kpi{background:var(--bg);border-radius:12px;padding:10px 12px}.kpi small{color:var(--mut);font-size:12px}
 .kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
@@ -580,6 +588,7 @@ canvas{width:100%;height:210px;display:block}
 <div class="hero">
  <div class="card"><div class="est">Estado</div><div class="estado" id="e">…</div>
   <div class="big"><b id="s">–</b><span>g/L de sal na água</span></div>
+  <div class="tags"><span class="tag" id="ag">–</span><span class="tag" id="td">–</span></div>
   <div class="bar"><i id="bi"></i><u id="bu"></u></div>
   <div class="legend"><span>0</span><span id="la">alvo –</span><span id="lm">–</span></div>
   <div class="acts"><button class="p" onclick="post('/troquei').then(()=>{toast('Troca registada')})">Troquei a água</button>
@@ -596,7 +605,7 @@ canvas{width:100%;height:210px;display:block}
 </div>
 
 <div class="grid2">
- <div class="card"><div class="ct"><h2>Ao vivo</h2><span id="vl">últimos 15 min</span></div><canvas id="cv"></canvas></div>
+ <div class="card"><div class="ct"><h2>Tendência ao vivo</h2><span id="vl">últimos 15 min</span></div><canvas id="cv"></canvas></div>
  <div class="card"><div class="ct"><h2>Sal por ciclo</h2><span>pico de cada água vs. alvo</span></div><canvas id="cp"></canvas></div>
 </div>
 <div class="card" style="margin-top:12px"><div class="ct"><h2>Histórico</h2><span><b style="color:var(--sal)">━</b> sal (g/L) &nbsp; <b style="color:var(--temp)">━</b> temperatura (°C)</span></div><canvas id="ch" style="height:240px"></canvas></div>
@@ -624,7 +633,8 @@ function dados(){fetch('/dados').then(r=>r.json()).then(d=>{D=d;okAt=Date.now();
  chip('wf',d.ap?'Rede FielAmigo (AP)':'Wi-Fi '+d.rssi+' dBm',d.ap?null:d.rssi>-75);
  chip('tg',d.tg?'Telegram ativo':'Telegram desligado',d.tg);chip('up','ligado há '+dur(d.up));
  const e=$('e');e.textContent=d.fora?'Sonda fora de água':EST[d.estado];e.className='estado '+d.estado;
- $('s').textContent=d.fora?'–':d.sal.toFixed(2);
+ $('s').textContent=d.fora?'–':(d.sal>d.gl_max+0.2?'> '+d.gl_max:d.sal.toFixed(2));
+ tags(d);
  const mx=Math.max(2,Math.ceil((Math.max(d.sal,...d.pat,d.alvo*2))*1.2));
  $('bi').style.width=Math.min(100,(d.fora?0:d.sal)/mx*100)+'%';$('bu').style.left=(d.alvo/mx*100)+'%';
  $('la').textContent='alvo '+d.alvo.toFixed(1)+' g/L';$('lm').textContent=mx+' g/L';
@@ -636,6 +646,23 @@ function dados(){fetch('/dados').then(r=>r.json()).then(d=>{D=d;okAt=Date.now();
  if(document.activeElement!==$('al'))$('al').value=d.alvo.toFixed(1);
  $('vl').textContent=d.demo?'modo demo (1 s = 1 min)':'1 leitura a cada '+d.vivo_s+' s';
  desenhar();}).catch(()=>{if(Date.now()-okAt>12000)chip('cn','● sem ligação',false)})}
+// Água: doce / pouco sal (abaixo do alvo) / com sal / muito salgada.
+// Tendência: regressão nos últimos 6 pontos ao vivo; só conta se a variação
+// nessa janela passar 0,1 g/L e 5 % do valor (o ruído da sonda é ~±2 %).
+function tags(d){const a=$('ag'),t=$('td');
+ if(d.fora){a.textContent='Sonda fora de água';a.className='tag';t.textContent='';t.style.display='none';return}
+ t.style.display='';const s=d.sal;
+ if(s<0.3){a.textContent='💧 Água doce (sem sal)';a.className='tag doce'}
+ else if(s<d.alvo){a.textContent='✓ Pouco sal (abaixo do alvo)';a.className='tag ok'}
+ else if(s<=d.gl_max){a.textContent='🧂 Água com sal';a.className='tag sal'}
+ else{a.textContent='🧂🧂 Muito salgada';a.className='tag muito'}
+ const v=[];for(let i=d.vs.length-1;i>=0&&v.length<6;i--){if(d.vs[i]<0)break;v.unshift(d.vs[i]/100)}
+ if(v.length<4){t.textContent='… a medir tendência';t.className='tag flat';return}
+ const n=v.length,mx=(n-1)/2,my=v.reduce((p,c)=>p+c,0)/n;let sxy=0,sxx=0;v.forEach((y,i)=>{sxy+=(i-mx)*(y-my);sxx+=(i-mx)*(i-mx)});
+ const delta=sxy/sxx*(n-1),lim=Math.max(0.1,0.05*my);
+ if(delta>lim){t.textContent='↗ A subir (a sair sal)';t.className='tag up'}
+ else if(delta<-lim){t.textContent='↘ A descer';t.className='tag down'}
+ else{t.textContent='→ Estável';t.className='tag flat'}}
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function cls(s){if(/^\s*~/.test(s))return'v';if(/AVISO/.test(s))return'a';if(/^>>/.test(s))return'e';if(/ERRO|falhou/.test(s))return'x';if(/^>/.test(s))return'c';return''}
 function pollLog(){fetch('/log?desde='+seq).then(r=>r.json()).then(j=>{if(!j.l.length){seq=j.seq;return}
@@ -683,7 +710,7 @@ void webDados() {
       ",\"min_estado\":" + minutosEstado +
       ",\"rssi\":" + WiFi.RSSI() + ",\"ap\":" + (WiFi.getMode() == WIFI_AP ? "true" : "false") +
       ",\"tg\":" + (strlen(TG_TOKEN) ? "true" : "false") + ",\"demo\":" + (MODO_DEMO ? "true" : "false") +
-      ",\"up\":" + (millis() / 1000) + ",\"pat\":[";
+      ",\"up\":" + (millis() / 1000) + ",\"gl_max\":" + String(GL_MAX_FIAVEL, 1) + ",\"pat\":[";
   for (int i = 0; i < nPatamares; i++) { if (i) j += ','; j += String(patamares[i], 2); }
   j += "],\"vs\":[";
   for (int i = 0; i < vivoCont; i++) { if (i) j += ','; j += (int)vivoSal[(vivoIni + i) % VIVO_N]; }
