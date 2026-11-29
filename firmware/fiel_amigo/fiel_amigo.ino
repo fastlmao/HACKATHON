@@ -185,6 +185,7 @@ void eletrodosEmInput() {
 }
 
 // Mede K = R/Rw = vB/vA. Devolve false se a sonda estiver fora de água.
+float ultVA = 0, ultVB = 0;               // última leitura em bruto (diagnóstico)
 bool medirK(float &k) {
   float vA = 0, vB = 0;
   pinMode(PIN_SAL, OUTPUT);
@@ -200,6 +201,7 @@ bool medirK(float &k) {
   digitalWrite(PIN_COMUM, LOW);
   eletrodosEmInput();
   vA /= N_PARES; vB /= N_PARES;
+  ultVA = vA; ultVB = vB;
   if (vB < VB_MIN) return false;            // seco: evita dividir por ~0
   if (vA < 0.001) vA = 0.001;               // água muito salgada: limita
   k = vB / vA;
@@ -405,8 +407,8 @@ void leituraAoVivo() {
   foraDeAgua = fora; kAtual = k20; salAtual = c; tempAtual = t;
   guardarVivo(c, fora);
   soNaPagina = true;                 // leituras de 10 s: só na página, para não encher a série
-  if (fora) con.println("  ~ sonda fora de água");
-  else con.printf("  ~ K20 %.4f | sal %.2f g/L%s\n", k20, c,
+  if (fora) con.printf("  ~ sonda fora de água (vA %.3f V, vB %.4f V)\n", ultVA, ultVB);
+  else con.printf("  ~ vA %.3f vB %.3f | K20 %.4f | sal %.2f g/L%s\n", ultVA, ultVB, k20, c,
                   isnan(t) ? "" : (String(" | T ") + String(t, 1) + " C").c_str());
   soNaPagina = false;
 }
