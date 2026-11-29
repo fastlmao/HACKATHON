@@ -1,5 +1,5 @@
 // =====================================================================
-//  Fiel Amigo — SONDA v2 à prova de água (proposta, 28/11/2026)
+//  Fiel Amigo — SONDA v2 à prova de água (rev. 29/11/2026, issue #13)
 //  OpenSCAD paramétrico. Unidades: mm. Material: PETG.
 //
 //  Conceito: "pinça de borda".
@@ -7,27 +7,31 @@
 //     perfurada, tampa com junta, entrada do cabo USB-C por bucim.
 //   - HASTE que desce por dentro da taça (canal para 4 fios) e um
 //     GANCHO por fora: a borda fica entalada -> profundidade sempre igual.
-//   - CABEÇA no fundo da haste: 2 parafusos M3 de INOX (A2/A4) a apontar
-//     para baixo, com ALETA isolante entre eles, e o NTC encapsulado.
-//     A cabeça é vazada com EPÓXI por cima (pelo canal) -> só o inox,
-//     o epóxi e o NTC tocam na água.
+//   - CABEÇA no fundo da haste: 2 parafusos de INOX a apontar para baixo
+//     (M8×30 A2, os que temos; ou M3×16 se aparecerem: mudar ELETRODO),
+//     ALETA isolante entre eles e o NTC encapsulado.
+//     A cabeça enche-se por 2 FUROS DE ENCHIMENTO no topo (cola quente
+//     bem preenchida ou epóxi) -> só inox, enchimento e NTC tocam na água.
 //   - Linha de NÍVEL MÍNIMO gravada na haste.
 //
 //  Peças a imprimir (mudar PECA):  "caixa", "tampa", "pinca".
 //  "montagem" e "explodido" são só para ver.
 //
-//  Tudo o que diz MEDIR é valor típico: confirmar com paquímetro.
+//  Tudo o que diz MEDIR é valor típico: confirmar (paquímetro ou régua).
 //  ATENÇÃO: mudar a geometria dos elétrodos obriga a recalibrar (`cal`).
 // =====================================================================
 
 /* [O que mostrar] */
 PECA = "montagem"; // [montagem, explodido, caixa, tampa, pinca, corte]
 
+/* [Elétrodos] */
+ELETRODO = "M8";   // [M8, M3]  M8×30 inox A2 (comprados 28/11) ou M3×16 inox
+
 /* [Recipiente] */
 BORDA_E    = 6;     // espessura da borda da taça/alguidar (MEDIR)
 BORDA_FOLGA= 0.8;   // folga para encaixar à pressão
 GANCHO_A   = 20;    // quanto o gancho desce por fora da borda
-IMERSAO    = 55;    // da borda até à ponta dos parafusos (MEDIR: altura da água)
+IMERSAO    = 70;    // da borda até à ponta dos parafusos (MEDIR: altura da água)
 
 /* [Eletrónica] */
 PLACA_C    = 70;    // placa perfurada 7×5 cm (MEDIR)
@@ -47,30 +51,57 @@ LED_D      = 5.2;   // furos para LED verde/vermelho na tampa (0 = sem furos)
 
 /* [Haste e cabeça] */
 HASTE_L    = 16;    // largura da haste (ao longo da borda)
-HASTE_P    = 14;    // espessura da haste (= profundidade da cabeça: face plana para imprimir)
+HASTE_P_MIN= 14;    // espessura mínima da haste (cresce se a porca não couber)
 CANAL_D    = 6.5;   // canal dos fios (4 fios: SAL, COMUM, NTC×2)
-CAB_C      = 44;    // comprimento da cabeça
-CAB_A      = 16;    // altura da cabeça
-CAB_PAREDE = 2.0;   // parede da cavidade de vazamento
+CAB_PAREDE = 2.0;   // paredes da cavidade de enchimento
+CAV_A      = 7;     // altura livre da cavidade por cima das porcas (fios, olhais)
+ENCHER_D   = 8;     // furos de enchimento no topo da cabeça (bico da pistola de cola)
 
-/* [Elétrodos e NTC] */
-ELET_DIST  = 15;    // distância entre eixos dos parafusos (geometria da célula!)
-PARAF_D    = 3.3;   // furo M3
-PORCA_S    = 5.7;   // M3 entre faces 5,5 + folga
-PORCA_H    = 2.6;
-PARAF_SAI  = 8;     // comprimento de inox exposto (M3×16 -> ~8 mm fora)
-ALETA_E    = 2.0;   // espessura da aleta entre elétrodos
-ALETA_SAI  = 11;    // aleta passa 3 mm além das pontas -> gota não faz ponte
-NTC_D      = 5.2;   // NTC em tubo de inox Ø5 (MEDIR) ou gota de vidro em epóxi
-NTC_SAI    = 10;    // quanto o NTC sai por baixo
-NTC_AFAST  = 13;    // distância do NTC ao elétrodo mais próximo
+/* [NTC] */
+NTC_D      = 4.0;   // gota NTC 10k + termoretrátil (MEDIR); 5,2 se for tubo de inox Ø5
+NTC_SAI    = 5;     // quanto o NTC sai por baixo
+NTC_AFAST  = 13;    // distância do NTC à cabeça do parafuso mais próxima
 
 /* [Marcação] */
 NIVEL_ACIMA = 8;    // linha de nível mínimo: X mm acima do topo da cabeça
 
 $fn = 48;
 e = 0.01;
-CAB_P = HASTE_P;    // cabeça com a mesma espessura da haste -> face da água plana
+
+// ---------------- tabela de parafusos (valores ISO; MEDIR os teus) ----------------
+//            furo  porca(faces) porca_h  cabeça(Ø cantos) cabeça_h  comp  dist_eixos  inox_fora
+M3 = [        3.3,  5.7,         2.6,     5.6,             3.0,      16,   15,         8  ];
+M8 = [        8.5,  13.2,        6.8,     15.0,            5.3,      30,   22,         10 ];
+P = ELETRODO == "M3" ? M3 : M8;
+PARAF_D   = P[0];
+PORCA_S   = P[1];             // entre faces (+ folga)
+PORCA_H   = P[2];
+PCAB_D    = P[3];             // cabeça do parafuso, entre cantos (M8 sextavado 13 mm)
+PCAB_H    = P[4];
+PARAF_L   = P[5];             // comprimento sob a cabeça
+ELET_DIST = P[6];             // distância entre eixos -> geometria da célula! (recalibrar)
+PARAF_SAI = P[7];             // rosca exposta entre a cabeça da sonda e a cabeça do parafuso
+PORCA_DC  = PORCA_S/cos(30);  // porca entre cantos
+
+// fundo da cabeça: o parafuso atravessa-o e a porca fica num alojamento no topo dele
+FUNDO     = PARAF_L - PARAF_SAI - 1;          // 1 mm de rosca acima da porca
+CAB_A     = FUNDO + CAV_A + CAB_PAREDE;
+HASTE_P   = max(HASTE_P_MIN, PORCA_DC + 2*CAB_PAREDE + 1);
+CAB_P     = HASTE_P;                          // face da água plana (imprime deitada)
+SALIENCIA = PARAF_SAI + PCAB_H;               // quanto o elétrodo sai por baixo
+ALETA_E   = 2.0;
+ALETA_SAI = SALIENCIA + 3;                    // aleta passa 3 mm além das pontas
+
+// posições em X (cabeça centrada na haste)
+_x0   = -PORCA_DC/2 - CAB_PAREDE - 1;         // borda esquerda, relativa ao elétrodo 1
+_x1   = ELET_DIST + PCAB_D/2 + NTC_AFAST + NTC_D/2 + CAB_PAREDE + 1;
+CAB_C = _x1 - _x0;
+X_E1  = -CAB_C/2 - _x0;
+X_E2  = X_E1 + ELET_DIST;
+X_ALETA = (X_E1 + X_E2)/2;
+X_NTC = X_E2 + PCAB_D/2 + NTC_AFAST;
+X_ENCHER = [for (x = [-1, 1]) x*(HASTE_L/2 + ENCHER_D/2 + 1)];
+TEM_ENCHER = CAB_C/2 - CAB_PAREDE > HASTE_L/2 + ENCHER_D + 1;
 
 // ---------------- dimensões derivadas ----------------
 INT_C = PLACA_C + 2*FOLGA + POSTE_D;   // espaço para os postes nos cantos
@@ -84,12 +115,12 @@ TAMPA_E = 3;
 // Referências: z=0 = topo da borda; y=0 = meio da borda; água do lado y<0
 Y_HASTE = -BORDA_E/2 - BORDA_FOLGA/2 - HASTE_P/2;   // eixo da haste
 Y_GANCHO = BORDA_E/2 + BORDA_FOLGA/2 + PAREDE/2;
-Z_CAB_TOPO = -IMERSAO + PARAF_SAI + CAB_A;
+Z_CAB_TOPO = -IMERSAO + SALIENCIA + CAB_A;
+Z_CAV = Z_CAB_TOPO - CAB_A + FUNDO;                  // chão da cavidade
 
-X_E1 = -ELET_DIST/2 - (NTC_AFAST + NTC_D/2)/2;     // elétrodos à esquerda
-X_E2 = X_E1 + ELET_DIST;
-X_ALETA = (X_E1 + X_E2)/2;
-X_NTC = X_E2 + NTC_AFAST;
+echo(str("Sonda ", ELETRODO, ": cabeça ", CAB_C, " × ", CAB_P, " × ", CAB_A,
+         " mm, eixos a ", ELET_DIST, " mm, elétrodo sai ", SALIENCIA, " mm"));
+assert(Z_CAB_TOPO + NIVEL_ACIMA < -5, "IMERSAO pequena demais para esta cabeça: aumentar IMERSAO");
 
 module rcube(s, r) {  // cubo de cantos arredondados (só em XY)
     hull() for (x = [r, s[0] - r], y = [r, s[1] - r]) translate([x, y, 0]) cylinder(r = r, h = s[2]);
@@ -180,16 +211,18 @@ module pinca() {
                 cube([ALETA_E, CAB_P, ALETA_SAI + e]);
         }
         // canal dos fios (da flange até à cavidade da cabeça)
-        translate([0, Y_HASTE, Z_CAB_TOPO - CAB_A + CAB_PAREDE + 2]) cylinder(d = CANAL_D, h = -Z_CAB_TOPO + CAB_A + 10);
-        // cavidade de vazamento (epóxi) dentro da cabeça
-        translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAB_TOPO - CAB_A + CAB_PAREDE + 2])
-            cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAB_A - 2*CAB_PAREDE - 2]);
-        // parafusos de inox + porca cativa (a porca prende o terminal de olhal do fio)
+        translate([0, Y_HASTE, Z_CAV]) cylinder(d = CANAL_D, h = -Z_CAV + 10);
+        // cavidade de enchimento dentro da cabeça
+        translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
+            cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
+        // furos de enchimento no topo (cola quente / epóxi entra aqui; o ar sai pelo outro)
+        if (TEM_ENCHER) for (x = X_ENCHER) translate([x, Y_HASTE, Z_CAV]) cylinder(d = ENCHER_D, h = CAB_A);
+        // parafusos de inox + porca cativa no topo do fundo (aperta o fio/olhal)
         for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) {
             cylinder(d = PARAF_D, h = CAB_A);
-            translate([0, 0, CAB_PAREDE + 2 - PORCA_H + e]) cylinder(d = PORCA_S/cos(30), h = PORCA_H + e, $fn = 6);
+            translate([0, 0, FUNDO - PORCA_H]) cylinder(d = PORCA_DC, h = PORCA_H + 2*e, $fn = 6);
         }
-        // NTC (tubo de inox ou gota em epóxi), atravessa o fundo da cabeça
+        // NTC (gota com termoretrátil, ou tubo de inox), atravessa o fundo da cabeça
         translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = NTC_D, h = CAB_A);
         // fixação à caixa (M3, porca por baixo da flange)
         for (x = [-1, 1]) translate([x*FLANGE_C/2 - x*5, Y_HASTE + 3, -e]) cylinder(d = 3.3, h = FLANGE_E + 2*e);
@@ -208,18 +241,19 @@ module pinca() {
 // =====================================================================
 module parafusos_e_ntc() {
     for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - PARAF_SAI]) {
-        color("silver") cylinder(d = 3, h = PARAF_SAI + CAB_PAREDE + 2 + 3);
-        color("silver") translate([0, 0, PARAF_SAI + CAB_PAREDE + 2]) cylinder(d = 5.5/cos(30), h = 2.4, $fn = 6);
-        color("silver") translate([0, 0, -2]) cylinder(d = 5.5, h = 2);   // cabeça do parafuso
+        color("silver") cylinder(d = PARAF_D - 0.3, h = PARAF_L);                                    // rosca
+        color("silver") translate([0, 0, PARAF_SAI + FUNDO - PORCA_H]) cylinder(d = PORCA_DC - 0.2, h = PORCA_H, $fn = 6); // porca
+        color("silver") translate([0, 0, -PCAB_H]) cylinder(d = PCAB_D, h = PCAB_H, $fn = ELETRODO == "M8" ? 6 : 32); // cabeça
     }
-    color("#bbb") translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - NTC_SAI]) cylinder(d = 5, h = NTC_SAI + CAB_A - 2);
+    color("#333") translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - NTC_SAI]) cylinder(d = NTC_D - 0.3, h = NTC_SAI + FUNDO);
 }
-module epoxi() {   // enchimento da cavidade e do canal até ~10 mm acima do nível
-    color("#e8c547", 0.8) intersection() {
+module epoxi() {   // enchimento: cavidade + furos de enchimento + canal até ~10 mm acima do nível
+    color("#e8c547", 0.85) intersection() {
         union() {
-            translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAB_TOPO - CAB_A + CAB_PAREDE + 2])
-                cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAB_A - 2*CAB_PAREDE - 2]);
-            translate([0, Y_HASTE, Z_CAB_TOPO - 3]) cylinder(d = CANAL_D, h = NIVEL_ACIMA + 13);
+            translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
+                cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
+            if (TEM_ENCHER) for (x = X_ENCHER) translate([x, Y_HASTE, Z_CAV]) cylinder(d = ENCHER_D, h = CAB_A - FUNDO);
+            translate([0, Y_HASTE, Z_CAV]) cylinder(d = CANAL_D, h = -Z_CAV + Z_CAB_TOPO + NIVEL_ACIMA + 10);
         }
         translate([-100, -100, -500]) cube([200, 200, 500 + Z_CAB_TOPO + NIVEL_ACIMA + 10]);
     }
