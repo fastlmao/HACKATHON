@@ -55,6 +55,21 @@ Outras vedações que continuam válidas: **termoretrátil com cola** nas emenda
 
 Impressão (PETG): haste e cabeça com **100 % de enchimento** ou ≥ 6 perímetros (o FDM deixa passar água entre camadas); sem epóxi, a impressão tem de ser estanque por si: 100 % de enchimento na cabeça e temperatura do bico ~5 °C acima do habitual, para as camadas fundirem bem. Caixa com 0,4 mm × 6 perímetros (`PAREDE = 2.4`). Pinça imprime deitada com a face da água na mesa, sem suportes.
 
+## Ligações (NTC e parafusos)
+
+![onde fica cada coisa](img/sonda_v2_legendas.png)
+
+| Fio da sonda | Liga a | Notas |
+|---|---|---|
+| Parafuso SAL | nó A0: a perna da R1 (1 kΩ) que não vai ao GPIO25 + fio para o ADS1115 A0 | É o lugar do fio verde de hoje |
+| Parafuso COMUM | GPIO26 | É o lugar do fio branco de hoje. Os dois parafusos são iguais: escolher um para SAL e marcar o fio |
+| NTC, perna 1 | nó A3: 10 kΩ desde o 3V3 + fio para o ADS1115 A3 | `CANAL_NTC = 3` no firmware |
+| NTC, perna 2 | GND | |
+
+Em cada parafuso: olhal M8 cravado ou soldado na ponta do fio, metido entre o fundo da cabeça e a porca. Sem olhal, descarnar 1,5 cm, fazer um laço no sentido dos ponteiros do relógio e apertar com uma anilha por baixo da porca. Na outra ponta dos 4 fios, pôr pinos Dupont macho: a sonda liga-se na breadboard (ou num conector de 4 pinos na placa perfurada) e pode trocar-se sem soldar.
+
+**NTC já na breadboard, para testar antes da sonda nova:** 10 kΩ do carril de 3V3 para uma coluna livre; um jumper dessa coluna para o A3 do ADS1115; o NTC entre essa coluna e o GND. O NTC tem de estar **na mesma água** que os elétrodos (é para compensar a temperatura), por isso vai como apêndice: 2 fios de ~30 cm, termoretrátil em cada perna e outro por cima dos dois, e a ponta tapada com cola quente. Prende-se com fita ao estabilizador da sonda atual, à mesma profundidade e a ≥ 1 cm dos elétrodos. Pôr `USAR_NTC = true`, confirmar no série/na página que lê a temperatura ambiente e, depois, a da água.
+
 ## Montagem (ordem)
 
 1. Imprimir `pinca_M8` (deitada, face da água na mesa, janela para cima), `caixa`, `tampa`.
