@@ -10,8 +10,9 @@
 //   - CABEÇA no fundo da haste: 2 parafusos de INOX a apontar para baixo
 //     (M8×30 A2, os que temos; ou M3×16 se aparecerem: mudar ELETRODO),
 //     ALETA isolante entre eles e o NTC encapsulado.
-//     A cabeça enche-se por 2 FUROS DE ENCHIMENTO no topo (cola quente
-//     bem preenchida ou epóxi) -> só inox, enchimento e NTC tocam na água.
+//     A cabeça tem uma JANELA do lado da parede da taça: mete-se a porca e
+//     o olhal, aperta-se com a chave, tapa-se com fita e enche-se por lá
+//     (epóxi ou cola quente) -> só inox, enchimento e NTC tocam na água.
 //   - Linha de NÍVEL MÍNIMO gravada na haste.
 //
 //  Peças a imprimir (mudar PECA):  "caixa", "tampa", "pinca".
@@ -53,9 +54,10 @@ LED_D      = 5.2;   // furos para LED verde/vermelho na tampa (0 = sem furos)
 HASTE_L    = 16;    // largura da haste (ao longo da borda)
 HASTE_P_MIN= 14;    // espessura mínima da haste (cresce se a porca não couber)
 CANAL_D    = 6.5;   // canal dos fios (4 fios: SAL, COMUM, NTC×2)
-CAB_PAREDE = 2.0;   // paredes da cavidade de enchimento
-CAV_A      = 7;     // altura livre da cavidade por cima das porcas (fios, olhais)
-ENCHER_D   = 8;     // furos de enchimento no topo da cabeça (bico da pistola de cola)
+CAB_PAREDE = 2.0;   // paredes da cavidade
+CAV_FOLGA  = 5;     // altura livre na cavidade por cima da porca (fios + enchimento)
+TERMINAL_E = 1.0;   // espessura do terminal de olhal (ou anilha + fio)
+JANELA     = true;  // janela na face do lado da parede da taça: meter porcas/olhais e encher
 
 /* [NTC] */
 NTC_D      = 4.0;   // gota NTC 10k + termoretrátil (MEDIR); 5,2 se for tubo de inox Ø5
@@ -69,9 +71,9 @@ $fn = 48;
 e = 0.01;
 
 // ---------------- tabela de parafusos (valores ISO; MEDIR os teus) ----------------
-//            furo  porca(faces) porca_h  cabeça(Ø cantos) cabeça_h  comp  dist_eixos  inox_fora
-M3 = [        3.3,  5.7,         2.6,     5.6,             3.0,      16,   15,         8  ];
-M8 = [        8.5,  13.2,        6.8,     15.0,            5.3,      30,   22,         10 ];
+//            furo  porca(faces) porca_h  cabeça(Ø cantos) cabeça_h  comp  dist_eixos  fundo
+M3 = [        3.3,  5.7,         2.6,     5.6,             3.0,      16,   15,         3   ];
+M8 = [        8.5,  13.3,        6.8,     15.0,            5.5,      30,   22,         5   ];
 P = ELETRODO == "M3" ? M3 : M8;
 PARAF_D   = P[0];
 PORCA_S   = P[1];             // entre faces (+ folga)
@@ -80,11 +82,13 @@ PCAB_D    = P[3];             // cabeça do parafuso, entre cantos (M8 sextavado
 PCAB_H    = P[4];
 PARAF_L   = P[5];             // comprimento sob a cabeça
 ELET_DIST = P[6];             // distância entre eixos -> geometria da célula! (recalibrar)
-PARAF_SAI = P[7];             // rosca exposta entre a cabeça da sonda e a cabeça do parafuso
+FUNDO     = P[7];             // espessura do fundo da cabeça (o parafuso atravessa-o)
 PORCA_DC  = PORCA_S/cos(30);  // porca entre cantos
 
-// fundo da cabeça: o parafuso atravessa-o e a porca fica num alojamento no topo dele
-FUNDO     = PARAF_L - PARAF_SAI - 1;          // 1 mm de rosca acima da porca
+// Sem porca cativa (só há 1 porca por parafuso, issue #14): fundo -> olhal -> porca,
+// apertada com a chave pela janela. O resto do parafuso fica na água.
+PARAF_SAI = PARAF_L - FUNDO - TERMINAL_E - PORCA_H - 1;   // 1 mm de rosca acima da porca
+CAV_A     = TERMINAL_E + PORCA_H + 1 + CAV_FOLGA;
 CAB_A     = FUNDO + CAV_A + CAB_PAREDE;
 HASTE_P   = max(HASTE_P_MIN, PORCA_DC + 2*CAB_PAREDE + 1);
 CAB_P     = HASTE_P;                          // face da água plana (imprime deitada)
@@ -100,8 +104,6 @@ X_E1  = -CAB_C/2 - _x0;
 X_E2  = X_E1 + ELET_DIST;
 X_ALETA = (X_E1 + X_E2)/2;
 X_NTC = X_E2 + PCAB_D/2 + NTC_AFAST;
-X_ENCHER = [for (x = [-1, 1]) x*(HASTE_L/2 + ENCHER_D/2 + 1)];
-TEM_ENCHER = CAB_C/2 - CAB_PAREDE > HASTE_L/2 + ENCHER_D + 1;
 
 // ---------------- dimensões derivadas ----------------
 INT_C = PLACA_C + 2*FOLGA + POSTE_D;   // espaço para os postes nos cantos
@@ -136,7 +138,7 @@ module caixa() {
         // passagem dos fios da sonda (do canal da haste)
         translate([0, Y_HASTE, -e]) cylinder(d = CANAL_D, h = PAREDE + 2*e);
         // furos de fixação à flange da pinça (M3)
-        for (x = [-1, 1]) translate([x*FLANGE_C/2 - x*5, Y_HASTE + 3, -e]) cylinder(d = 3.3, h = PAREDE + 2*e);
+        for (f = FLANGE_FUROS) translate([f[0], f[1], -e]) cylinder(d = 3.3, h = PAREDE + 2*e);
         // bucim PG9 para o cabo USB-C, na parede de FORA (y>0), longe da água
         translate([-EXT_C/2 + 18, EXT_L/2 - PAREDE - e, PAREDE + SOB_PLACA + 8])
             rotate([-90, 0, 0]) cylinder(d = BUCIM_FURO, h = PAREDE + 2*e);
@@ -193,7 +195,8 @@ module tampa() {
 // =====================================================================
 FLANGE_C = max(HASTE_L, CAB_C) + 0;  // largura da flange
 FLANGE_P = BORDA_E + BORDA_FOLGA + HASTE_P + PAREDE;
-FLANGE_E = 3;
+FLANGE_E = 5;   // mais grossa: o cabo USB-C puxa a caixa (issue #14)
+FLANGE_FUROS = [for (x = [-1, 1], y = [0, 1]) [x*(HASTE_L/2 + 8), y == 0 ? Y_HASTE - HASTE_P/2 + 4 : Y_GANCHO + PAREDE/2 - 4]];
 
 module pinca() {
     difference() {
@@ -202,6 +205,12 @@ module pinca() {
             translate([-FLANGE_C/2, Y_HASTE - HASTE_P/2, 0]) cube([FLANGE_C, FLANGE_P, FLANGE_E]);
             // haste (dentro da taça)
             translate([-HASTE_L/2, Y_HASTE - HASTE_P/2, Z_CAB_TOPO - e]) cube([HASTE_L, HASTE_P, -Z_CAB_TOPO + FLANGE_E]);
+            // nervuras entre a flange e a haste (do lado da água, ficam na mesa ao imprimir)
+            for (sx = [-1, 1]) hull() {
+                translate([sx > 0 ? HASTE_L/2 - e : -FLANGE_C/2, Y_HASTE - HASTE_P/2, -e])
+                    cube([FLANGE_C/2 - HASTE_L/2 + e, 3, e]);
+                translate([sx > 0 ? HASTE_L/2 - e : -HASTE_L/2 - e, Y_HASTE - HASTE_P/2, -20]) cube([2*e, 3, 20]);
+            }
             // gancho (por fora da taça)
             translate([-HASTE_L/2, Y_GANCHO - PAREDE/2, -GANCHO_A]) cube([HASTE_L, PAREDE, GANCHO_A + e]);
             // cabeça
@@ -215,17 +224,19 @@ module pinca() {
         // cavidade de enchimento dentro da cabeça
         translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
             cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
-        // furos de enchimento no topo (cola quente / epóxi entra aqui; o ar sai pelo outro)
-        if (TEM_ENCHER) for (x = X_ENCHER) translate([x, Y_HASTE, Z_CAV]) cylinder(d = ENCHER_D, h = CAB_A);
-        // parafusos de inox + porca cativa no topo do fundo (aperta o fio/olhal)
-        for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) {
-            cylinder(d = PARAF_D, h = CAB_A);
-            translate([0, 0, FUNDO - PORCA_H]) cylinder(d = PORCA_DC, h = PORCA_H + 2*e, $fn = 6);
-        }
+        // JANELA na face do lado da parede da taça (y máx.): entra a porca, o olhal e a
+        // chave; depois tapa-se com fita, deita-se a sonda e enche-se por aqui (issue #14)
+        if (JANELA) translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE, Z_CAV])
+            cube([CAB_C - 2*CAB_PAREDE, CAB_P/2 + 1, CAV_A]);
+        // furos de passagem dos parafusos (sem porca cativa)
+        for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = PARAF_D, h = FUNDO + 1);
         // NTC (gota com termoretrátil, ou tubo de inox), atravessa o fundo da cabeça
         translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - e]) cylinder(d = NTC_D, h = CAB_A);
         // fixação à caixa (M3, porca por baixo da flange)
-        for (x = [-1, 1]) translate([x*FLANGE_C/2 - x*5, Y_HASTE + 3, -e]) cylinder(d = 3.3, h = FLANGE_E + 2*e);
+        for (f = FLANGE_FUROS) translate([f[0], f[1], -e]) {
+            cylinder(d = 3.3, h = FLANGE_E + 2*e);
+            cylinder(d = 6.4, h = 2.6, $fn = 6);      // porca M3 por baixo
+        }
         // LINHA DE NÍVEL MÍNIMO gravada (as 4 faces) + texto
         translate([0, Y_HASTE, Z_CAB_TOPO + NIVEL_ACIMA]) difference() {
             cube([HASTE_L + 2, HASTE_P + 2, 0.8], center = true);
@@ -242,17 +253,17 @@ module pinca() {
 module parafusos_e_ntc() {
     for (x = [X_E1, X_E2]) translate([x, Y_HASTE, Z_CAB_TOPO - CAB_A - PARAF_SAI]) {
         color("silver") cylinder(d = PARAF_D - 0.3, h = PARAF_L);                                    // rosca
-        color("silver") translate([0, 0, PARAF_SAI + FUNDO - PORCA_H]) cylinder(d = PORCA_DC - 0.2, h = PORCA_H, $fn = 6); // porca
+        color("#b87333") translate([0, 0, PARAF_SAI + FUNDO]) cylinder(d = PORCA_DC + 2, h = TERMINAL_E);          // olhal
+        color("silver") translate([0, 0, PARAF_SAI + FUNDO + TERMINAL_E]) cylinder(d = PORCA_DC - 0.2, h = PORCA_H, $fn = 6); // porca
         color("silver") translate([0, 0, -PCAB_H]) cylinder(d = PCAB_D, h = PCAB_H, $fn = ELETRODO == "M8" ? 6 : 32); // cabeça
     }
     color("#333") translate([X_NTC, Y_HASTE, Z_CAB_TOPO - CAB_A - NTC_SAI]) cylinder(d = NTC_D - 0.3, h = NTC_SAI + FUNDO);
 }
-module epoxi() {   // enchimento: cavidade + furos de enchimento + canal até ~10 mm acima do nível
+module epoxi() {   // enchimento: cavidade (cheia pela janela) + canal até ~10 mm acima do nível
     color("#e8c547", 0.85) intersection() {
         union() {
             translate([-CAB_C/2 + CAB_PAREDE, Y_HASTE - CAB_P/2 + CAB_PAREDE, Z_CAV])
-                cube([CAB_C - 2*CAB_PAREDE, CAB_P - 2*CAB_PAREDE, CAV_A]);
-            if (TEM_ENCHER) for (x = X_ENCHER) translate([x, Y_HASTE, Z_CAV]) cylinder(d = ENCHER_D, h = CAB_A - FUNDO);
+                cube([CAB_C - 2*CAB_PAREDE, CAB_P - CAB_PAREDE, CAV_A]);
             translate([0, Y_HASTE, Z_CAV]) cylinder(d = CANAL_D, h = -Z_CAV + Z_CAB_TOPO + NIVEL_ACIMA + 10);
         }
         translate([-100, -100, -500]) cube([200, 200, 500 + Z_CAB_TOPO + NIVEL_ACIMA + 10]);
