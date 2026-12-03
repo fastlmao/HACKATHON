@@ -185,6 +185,7 @@ void eletrodosEmInput() {
 }
 
 // Mede K = R/Rw = vB/vA. Devolve false se a sonda estiver fora de água.
+float ultVA = 0, ultVB = 0;               // última leitura em bruto (diagnóstico)
 bool medirK(float &k) {
   float vA = 0, vB = 0;
   pinMode(PIN_SAL, OUTPUT);
@@ -200,6 +201,7 @@ bool medirK(float &k) {
   digitalWrite(PIN_COMUM, LOW);
   eletrodosEmInput();
   vA /= N_PARES; vB /= N_PARES;
+  ultVA = vA; ultVB = vB;
   if (vB < VB_MIN) return false;            // seco: evita dividir por ~0
   if (vA < 0.001) vA = 0.001;               // água muito salgada: limita
   k = vB / vA;
@@ -220,8 +222,10 @@ float compensarK(float k, float t) {
   return k / (1.0 + ALFA_TEMP * (t - 20.0));
 }
 
-// Interpolação linear na tabela de calibração (extrapola nas pontas).
+// Interpolação linear na tabela de calibração. Acima do último ponto não
+// extrapola (a sonda satura e daria valores absurdos): fica no máximo da tabela.
 float kParaGL(float k) {
+  if (k >= CAL_K[N_CAL - 1]) return CAL_GL[N_CAL - 1];
   int i = 1;
   while (i < N_CAL - 1 && k > CAL_K[i]) i++;
   float k0 = CAL_K[i - 1], k1 = CAL_K[i];
@@ -405,8 +409,8 @@ void leituraAoVivo() {
   foraDeAgua = fora; kAtual = k20; salAtual = c; tempAtual = t;
   guardarVivo(c, fora);
   soNaPagina = true;                 // leituras de 10 s: só na página, para não encher a série
-  if (fora) con.println("  ~ sonda fora de água");
-  else con.printf("  ~ K20 %.4f | sal %.2f g/L%s\n", k20, c,
+  if (fora) con.printf("  ~ sonda fora de água (vA %.3f V, vB %.4f V)\n", ultVA, ultVB);
+  else con.printf("  ~ vA %.3f vB %.3f | K20 %.4f | sal %.2f g/L%s\n", ultVA, ultVB, k20, c,
                   isnan(t) ? "" : (String(" | T ") + String(t, 1) + " C").c_str());
   soNaPagina = false;
 }
@@ -634,7 +638,8 @@ function dados(){fetch('/dados').then(r=>r.json()).then(d=>{D=d;okAt=Date.now();
  chip('wf',d.ap?'Rede FielAmigo (AP)':'Wi-Fi '+d.rssi+' dBm',d.ap?null:d.rssi>-75);
  chip('tg',d.tg?'Telegram ativo':'Telegram desligado',d.tg);chip('up','ligado há '+dur(d.up));
  const e=$('e');e.textContent=d.fora?'Sonda fora de água':EST[d.estado];e.className='estado '+d.estado;
- $('s').textContent=d.fora?'–':(d.sal>d.gl_max+0.2?'> '+d.gl_max:d.sal.toFixed(2));
+ d.vsS=suave(d.vs);const ult=d.vsS.length?d.vsS[d.vsS.length-1]:null;if(ult!=null)d.sal=ult;
+ $('s').textContent=d.fora?'–':(d.sal>=d.gl_max-0.05?'> '+d.gl_max:d.sal.toFixed(2));
  tags(d);
  const mx=Math.max(2,Math.ceil((Math.max(d.sal,...d.pat,d.alvo*2))*1.2));
  $('bi').style.width=Math.min(100,(d.fora?0:d.sal)/mx*100)+'%';$('bu').style.left=(d.alvo/mx*100)+'%';
@@ -657,7 +662,7 @@ function tags(d){const a=$('ag'),t=$('td');
  else if(s<d.alvo){a.textContent='✓ Pouco sal (abaixo do alvo)';a.className='tag ok'}
  else if(s<=3){a.textContent='🧂 Água com sal';a.className='tag sal'}
  else{a.textContent='🧂🧂 Muito salgada';a.className='tag muito'}
- const v=[];for(let i=d.vs.length-1;i>=0&&v.length<6;i--){if(d.vs[i]<0)break;v.unshift(d.vs[i]/100)}
+ const v=[];for(let i=d.vsS.length-1;i>=0&&v.length<6;i--){if(d.vsS[i]==null)break;v.unshift(d.vsS[i])}
  if(v.length<4){t.textContent='… a medir tendência';t.className='tag flat';return}
  const n=v.length,mx=(n-1)/2,my=v.reduce((p,c)=>p+c,0)/n;let sxy=0,sxx=0;v.forEach((y,i)=>{sxy+=(i-mx)*(y-my);sxx+=(i-mx)*(i-mx)});
  const delta=sxy/sxx*(n-1),lim=Math.max(0.1,0.05*my);
@@ -680,8 +685,16 @@ function eixos(x,W,H,P,mx,un,lab){x.font='11px system-ui';x.fillStyle=css('--mut
 function linha(x,arr,W,H,P,mx,cor,lw){const n=Math.max(arr.length-1,1);x.strokeStyle=cor;x.lineWidth=lw||2;x.lineJoin='round';x.beginPath();let up=false,last=null;
  arr.forEach((v,i)=>{if(v==null){up=false;return}const X=P.l+(W-P.l-P.r)*i/n,Y=P.t+(H-P.t-P.b)*(1-Math.min(v,mx)/mx);up?x.lineTo(X,Y):x.moveTo(X,Y);up=true;last=[X,Y]});x.stroke();return last}
 function alvoL(x,W,H,P,mx,a){const Y=P.t+(H-P.t-P.b)*(1-a/mx);x.strokeStyle=css('--alvo');x.setLineDash([5,4]);x.beginPath();x.moveTo(P.l,Y);x.lineTo(W-P.r,Y);x.stroke();x.setLineDash([]);x.fillStyle=css('--alvo');x.fillText('alvo',W-P.r-26,Y-4)}
+// Suavização para os gráficos: mediana das últimas 5 leituras (tira picos
+// isolados, p.ex. um grão de sal a passar entre os parafusos) seguida de média
+// das últimas 3. Uma falha isolada (fora de água 1 leitura) é ignorada.
+function suave(raw){const a=raw.map(s=>s<0?null:s/100),o=[],buf=[];
+ for(let i=0;i<a.length;i++){let v=a[i];
+  if(v==null){const prev=a[i-1],next=a[i+1];if(prev!=null&&next!=null&&next!==undefined){o.push(o[o.length-1]);continue}buf.length=0;o.push(null);continue}
+  buf.push(v);if(buf.length>5)buf.shift();const m=buf.slice().sort((x,y)=>x-y)[buf.length>>1];o.push(m)}
+ const r=[];for(let i=0;i<o.length;i++){if(o[i]==null){r.push(null);continue}let s=0,n=0;for(let j=i;j>i-3&&j>=0&&o[j]!=null;j--){s+=o[j];n++}r.push(s/n)}return r}
 function desenhar(){if(!D)return;const P={l:30,r:10,t:24,b:20};
- {const [x,W,H]=prep($('cv'));const v=D.vs.map(s=>s<0?null:s/100);const mx=Math.max(1,...v.filter(a=>a!=null))*1.25;
+ {const [x,W,H]=prep($('cv'));const v=D.vsS||suave(D.vs);const mx=Math.max(D.alvo*2,...v.filter(a=>a!=null))>3?8:4;
   eixos(x,W,H,P,mx,'g/L',[[0,'-'+Math.round(D.vs.length*D.vivo_s/60)+' min'],[1,'agora']]);alvoL(x,W,H,P,mx,D.alvo);
   const l=linha(x,v,W,H,P,mx,css('--sal'),2.5);if(l){x.fillStyle=css('--sal');x.beginPath();x.arc(l[0],l[1],4,0,7);x.fill()}}
  {const [x,W,H]=prep($('cp'));const p=D.pat.slice();if(D.estado!='PRONTO'&&!D.fora)p.push(D.sal);const mx=Math.max(D.alvo*2,...p)*1.2;
@@ -690,8 +703,8 @@ function desenhar(){if(!D)return;const P={l:30,r:10,t:24,b:20};
    x.fillStyle=v<D.alvo?css('--ok'):css('--sal');x.globalAlpha=atual?.45:1;x.beginPath();x.roundRect?x.roundRect(X,Y,bw*.64,h,6):x.rect(X,Y,bw*.64,h);x.fill();x.globalAlpha=1;
    x.fillStyle=css('--mut');x.textAlign='center';x.fillText((i+1)+'.ª'+(atual?' (agora)':''),X+bw*.32,H-4);x.fillText(v.toFixed(2),X+bw*.32,Y-4);x.textAlign='left'});
   if(!p.length){x.fillStyle=css('--mut');x.fillText('Ainda sem ciclos completos',P.l+10,H/2)}alvoL(x,W,H,P,mx,D.alvo)}
- {const [x,W,H]=prep($('ch'));const P2={l:30,r:34,t:24,b:20};const s=D.hs.map(a=>a<0?null:a/100),t=D.ht.map(a=>a<=-999?null:a/10);
-  const mx=Math.max(1,...s.filter(a=>a!=null))*1.25;const min=D.hs.length*D.amostra_s/60;
+ {const [x,W,H]=prep($('ch'));const P2={l:30,r:34,t:24,b:20};const s=suave(D.hs),t=D.ht.map(a=>a<=-999?null:a/10);
+  const mx=Math.max(D.alvo*2,...s.filter(a=>a!=null))>3?8:4;const min=D.hs.length*D.amostra_s/60;
   eixos(x,W,H,P2,mx,'g/L',[[0,min>0?'-'+hm(min):''],[1,'agora']]);alvoL(x,W,H,P2,mx,D.alvo);
   const tv=t.filter(a=>a!=null);if(tv.length){const tm=Math.max(10,...tv)*1.2;x.fillStyle=css('--temp');x.textAlign='right';for(let i=0;i<=4;i++)x.fillText((tm*i/4).toFixed(0)+'°',W-2,P2.t+(H-P2.t-P2.b)*(1-i/4)+4);x.textAlign='left';linha(x,t,W,H,P2,tm,css('--temp'),1.5)}
   linha(x,s,W,H,P2,mx,css('--sal'),2);if(!s.length){x.fillStyle=css('--mut');x.fillText('À espera da primeira leitura…',P2.l+10,H/2)}}}
